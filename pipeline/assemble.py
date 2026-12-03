@@ -13,8 +13,21 @@ reasoned about and tested without audio.
 from __future__ import annotations
 
 import logging
+import re
+
+from pipeline.expunge import find_command_word_spans
 
 log = logging.getLogger(__name__)
+
+# A word token ending a sentence (., ! or ?, maybe trailing quote/bracket). Used to
+# break a speaker's run into one statement per sentence — so per-statement features
+# (spoken "expunge" commands, redaction) act on a single sentence, not on a blob a
+# diarizer merged from many turns.
+_SENTENCE_END_RE = re.compile(r"[.!?][\"'”’)\]]*$")
+
+
+def _ends_sentence(token: str) -> bool:
+    return bool(_SENTENCE_END_RE.search((token or "").strip()))
 
 __all__ = [
     "flatten_words",
@@ -90,21 +103,62 @@ def assign_words_to_turns(words: list[dict], turns: list[dict]) -> list[dict]:
     return words
 
 
-def group_words_into_segments(words: list[dict]) -> list[dict]:
-    """Group a labelled word stream into consecutive one-speaker segments.
+# A pause longer than this between consecutive words of the SAME speaker starts a
+# new statement. Without it, one speaker's long turn (or several turns a diarizer
+# wrongly merged into one speaker) collapses into a single giant segment — which
+# breaks per-statement features: a spoken "expunge" command buried in the blob
+# would hide/redact the whole thing instead of just one statement.
+GAP_SPLIT_SEC = 1.2
+
+
+def group_words_into_segments(words: list[dict], max_gap_sec: float = GAP_SPLIT_SEC) -> list[dict]:
+    """Group a labelled word stream into one-statement segments.
+
+    A new segment starts when any of these is true:
+      * the speaker changes,
+      * a silence gap longer than ``max_gap_sec`` separates two words, or
+      * the previous word ended a sentence (., ! or ?).
+
+    Splitting on sentence boundaries keeps one statement per segment even when the
+    diarizer merges several turns into one speaker and there are no pauses to split
+    on — so a spoken "expunge" command lands in its own one-sentence segment instead
+    of hiding/redacting a whole blob.
 
     Returns ``[{speaker_label, start, end, text, confidence, is_overlap, words}]``.
     """
+    # A spoken "expunge …" command must stay in ONE segment even if a speaker or
+    # sentence boundary falls inside it, or detection breaks. Mark each word with
+    # the command span (if any) it belongs to.
+    span_of: list[int | None] = [None] * len(words)
+    for sid, (a, b) in enumerate(find_command_word_spans(words)):
+        for idx in range(a, b):
+            span_of[idx] = sid
+
     segments: list[dict] = []
     current: dict | None = None
+    prev_span: int | None = None
 
-    for w in words:
-        label = w.get("label")
-        if current is None or current["speaker_label"] != label:
+    for idx, w in enumerate(words):
+        cur_span = span_of[idx]
+        if current is None:
+            start_new = True
+        elif cur_span is not None or prev_span is not None:
+            # Inside or at the edge of a command: split only at span boundaries,
+            # never on speaker/sentence/gap, so the command stays whole.
+            start_new = cur_span != prev_span
+        else:
+            gap = w["start"] - current["end"]
+            prev_ends_sentence = _ends_sentence(current["words"][-1]["word"])
+            # Deliberately NOT splitting on speaker change: a sentence is attributed
+            # to its majority speaker in _finalize, which avoids mid-sentence speaker
+            # flips caused by diarization boundary jitter. Split only on a sentence
+            # end or a real pause.
+            start_new = gap > max_gap_sec or prev_ends_sentence
+
+        if start_new:
             if current is not None:
                 segments.append(_finalize(current))
             current = {
-                "speaker_label": label,
                 "start": w["start"],
                 "end": w["end"],
                 "words": [w],
@@ -114,6 +168,7 @@ def group_words_into_segments(words: list[dict]) -> list[dict]:
             current["end"] = w["end"]
             current["words"].append(w)
             current["is_overlap"] = current["is_overlap"] or bool(w.get("is_overlap", False))
+        prev_span = cur_span
 
     if current is not None:
         segments.append(_finalize(current))
@@ -127,8 +182,16 @@ def _finalize(seg: dict) -> dict:
     text = " ".join(text.split())
     confs = [w["seg_confidence"] for w in words if w.get("seg_confidence")]
     confidence = sum(confs) / len(confs) if confs else None
+    # Attribute the whole statement to the speaker who spoke most of it (by word
+    # duration), so a word or two mislabelled by diarization at a boundary can't
+    # flip the statement's speaker.
+    dur_by_label: dict = {}
+    for w in words:
+        lab = w.get("label")
+        dur_by_label[lab] = dur_by_label.get(lab, 0.0) + max(0.0, float(w["end"]) - float(w["start"]))
+    speaker_label = max(dur_by_label, key=dur_by_label.get) if dur_by_label else None
     return {
-        "speaker_label": seg["speaker_label"],
+        "speaker_label": speaker_label,
         "start": float(seg["start"]),
         "end": float(seg["end"]),
         "text": text,

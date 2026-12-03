@@ -79,6 +79,8 @@ def diarize(
     *,
     waveform=None,
     sample_rate: int | None = None,
+    min_speakers: int | None = None,
+    max_speakers: int | None = None,
 ) -> list[dict] | None:
     """Run diarization over a recording.
 
@@ -87,10 +89,14 @@ def diarize(
 
     Args:
         audio_path: path to the audio file (used when no waveform is given).
-        num_speakers: expected speaker count. In this closed-set app every member
-            is enrolled, so the runner passes ``len(contacts)``; <= 0 means unknown.
+        num_speakers: force an EXACT speaker count. Avoid for real meetings — the
+            enrolled-contact count excludes un-enrolled outsiders, so forcing it
+            makes pyannote merge distinct voices. Prefer ``min/max_speakers``.
         waveform: optional decoded mono waveform to diarize in place.
         sample_rate: sample rate of ``waveform``.
+        min_speakers / max_speakers: let pyannote ESTIMATE the count within this
+            range (a ceiling with headroom for outsiders is far safer than an exact
+            count). Ignored when ``num_speakers`` is given.
 
     Returns:
         A list of overlap-aware turns ``[{start, end, speaker_label}]`` ordered by
@@ -104,6 +110,11 @@ def diarize(
         kwargs: dict = {}
         if num_speakers and num_speakers > 0:
             kwargs["num_speakers"] = int(num_speakers)
+        else:
+            if min_speakers and min_speakers > 0:
+                kwargs["min_speakers"] = int(min_speakers)
+            if max_speakers and max_speakers > 0:
+                kwargs["max_speakers"] = int(max_speakers)
         if waveform is not None and sample_rate:
             import numpy as np
             import torch

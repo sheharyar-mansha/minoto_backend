@@ -148,22 +148,27 @@ def _run_pipeline(db: Session, meeting: Meeting, tx: MeetingTranscript) -> None:
         raise RuntimeError(f"Recording file is missing: {recording.file_path}")
 
     contacts = list(meeting.contacts)
-    audio, sr = load_mono_wav(audio_path)
-    if audio.size == 0:
+    raw_audio, sr = load_mono_wav(audio_path)
+    if raw_audio.size == 0:
         raise RuntimeError("Recording decoded to empty audio.")
 
-    # Loudness-normalize once, before diarization + ASR, so quiet recordings are
-    # amplified to a consistent level without clipping. Toggle via AUDIO_NORMALIZE.
+    # Loudness normalization is applied ONLY to the copy fed to the ASR, where
+    # amplifying a quiet/distant speaker improves word accuracy. Diarization and
+    # speaker-matching keep the RAW audio on purpose: both are loudness-robust,
+    # and boosting a quiet, roomy recording also lifts background noise and the
+    # pauses between turns toward speech level, which can blur speaker boundaries
+    # and merge adjacent turns into one. Toggle via AUDIO_NORMALIZE.
+    asr_audio = raw_audio
     if settings.AUDIO_NORMALIZE:
         from pipeline.audio_io import normalize_loudness
 
-        audio, gain = normalize_loudness(
-            audio,
+        asr_audio, gain = normalize_loudness(
+            raw_audio,
             target_rms=settings.AUDIO_TARGET_RMS,
             max_gain=settings.AUDIO_MAX_GAIN,
         )
         if gain != 1.0:
-            log.info("Loudness-normalized meeting=%s (gain x%.2f)", meeting.id, gain)
+            log.info("Loudness-normalized ASR audio for meeting=%s (gain x%.2f)", meeting.id, gain)
 
     # Enrolled voiceprints (512-dim) for identification.
     contact_vectors = _load_contact_vectors(contacts)
@@ -172,11 +177,19 @@ def _run_pipeline(db: Session, meeting: Meeting, tx: MeetingTranscript) -> None:
     _set_stage(db, tx, "diarizing")
     from pipeline.diarize import diarize
 
+    # Give pyannote a bounded range rather than an exact count OR no hint: forcing an
+    # exact count merges distinct voices, but no hint tends to UNDER-count everyone
+    # into one cluster (especially for audio played back through speakers, where all
+    # voices share one acoustic path). A floor of 1 + a ceiling with headroom for
+    # outsiders separates similar voices far more reliably.
+    extra = settings.DIARIZATION_MAX_EXTRA_SPEAKERS
+    max_speakers = (len(contacts) + extra) if (contacts and extra > 0) else None
     turns = diarize(
         audio_path,
-        num_speakers=len(contacts) if contacts else None,
-        waveform=audio,
+        waveform=raw_audio,
         sample_rate=sr,
+        min_speakers=1,
+        max_speakers=max_speakers,  # None => pyannote estimates the count itself
     )
 
     initial_prompt = _build_initial_prompt(contacts, meeting.title)
@@ -184,7 +197,7 @@ def _run_pipeline(db: Session, meeting: Meeting, tx: MeetingTranscript) -> None:
     if turns is None:
         # Graceful degradation: no diarization -> ASR-only, single speaker.
         log.warning("Diarization unavailable for meeting=%s — ASR-only transcript.", meeting.id)
-        _run_asr_only(db, meeting, tx, audio, initial_prompt)
+        _run_asr_only(db, meeting, tx, asr_audio, initial_prompt)
         return
 
     turns = _mark_overlaps(turns)
@@ -192,7 +205,7 @@ def _run_pipeline(db: Session, meeting: Meeting, tx: MeetingTranscript) -> None:
     # --- Identify speakers --------------------------------------------------
     _set_stage(db, tx, "matching")
     try:
-        cluster_assignment = _match_speakers(audio, sr, turns, contact_vectors)
+        cluster_assignment = _match_speakers(raw_audio, sr, turns, contact_vectors)
     except Exception:
         # Embedding/matching failure must not sink an otherwise-good diarized
         # transcript — label every cluster unknown and keep going.
@@ -206,7 +219,7 @@ def _run_pipeline(db: Session, meeting: Meeting, tx: MeetingTranscript) -> None:
     _set_stage(db, tx, "transcribing")
     from pipeline.transcribe import transcribe_file
 
-    asr_segments = transcribe_file(audio, initial_prompt=initial_prompt)
+    asr_segments = transcribe_file(asr_audio, initial_prompt=initial_prompt)
 
     # --- Assemble -----------------------------------------------------------
     _set_stage(db, tx, "assembling")

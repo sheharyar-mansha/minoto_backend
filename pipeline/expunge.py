@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import re
 
-__all__ = ["apply_expunge_commands", "is_expunge_command"]
+__all__ = ["apply_expunge_commands", "is_expunge_command", "find_command_word_spans"]
 
 # "expunge my last statement"
 _MY_RE = re.compile(r"\bexpunge\s+my\s+last\s+statement\b", re.IGNORECASE)
@@ -45,6 +45,37 @@ def is_expunge_command(text: str) -> bool:
     """True when ``text`` contains a recognised expunge command."""
     text = text or ""
     return bool(_MY_RE.search(text) or _NAMED_RE.search(text))
+
+
+def find_command_word_spans(words: list[dict]) -> list[tuple[int, int]]:
+    """Word-index ranges ``[start, end)`` whose tokens form an expunge command.
+
+    Operates on the ordered ASR word stream (each dict has a ``word`` token). Used
+    by the assembler to keep a spoken command as ONE atomic segment, so diarization
+    or sentence splitting can't cut "expunge … last statement of X" in half (which
+    would stop it being recognised).
+    """
+    toks = [_norm(w.get("word", "")) for w in words]
+    n = len(toks)
+    spans: list[tuple[int, int]] = []
+    i = 0
+    while i < n:
+        if toks[i] == "expunge":
+            # "expunge my last statement"
+            if toks[i + 1 : i + 4] == ["my", "last", "statement"]:
+                spans.append((i, i + 4))
+                i += 4
+                continue
+            # "expunge [the] last statement of <name>"
+            j = i + 1
+            if j < n and toks[j] == "the":
+                j += 1
+            if toks[j : j + 3] == ["last", "statement", "of"] and j + 3 < n and toks[j + 3]:
+                spans.append((i, j + 4))  # include the first name token
+                i = j + 4
+                continue
+        i += 1
+    return spans
 
 
 def _name_tokens(names) -> set[str]:

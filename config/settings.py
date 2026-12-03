@@ -44,9 +44,12 @@ class Settings(BaseSettings):
     # and ASR). Loudness normalization brings quiet recordings up to a consistent
     # level WITHOUT clipping (a peak guard caps the gain), which mainly helps
     # under-recorded meetings and the level-sensitive diarization/embedding steps.
-    AUDIO_NORMALIZE: bool = True  # set false to feed the raw decoded audio through
-    AUDIO_TARGET_RMS: float = 0.1  # ~ -20 dBFS; target loudness to amplify quiet audio toward
-    AUDIO_MAX_GAIN: float = 8.0  # cap amplification (~ +18 dB) so near-silence/noise isn't blown up
+    # Normalization is applied only to the ASR copy (diarization/matching use raw
+    # audio), so it can't disturb speaker separation. The gain cap is deliberately
+    # gentle so a quiet, roomy clip isn't over-amplified into its own noise floor.
+    AUDIO_NORMALIZE: bool = True  # set false to feed the raw decoded audio to the ASR too
+    AUDIO_TARGET_RMS: float = 0.1  # ~ -20 dBFS; target loudness to amplify a quiet speaker toward
+    AUDIO_MAX_GAIN: float = 3.0  # cap amplification (~ +9.5 dB) so near-silence/noise isn't blown up
 
     # Speaker identification (match diarized clusters to enrolled contacts).
     PYANNOTE_DIARIZATION_MODEL: str = "pyannote/speaker-diarization-3.1"
@@ -55,6 +58,11 @@ class Settings(BaseSettings):
     SPEAKER_MATCH_MIN_SCORE: float = 0.35  # min cosine to accept a cluster->contact match
     SPEAKER_MATCH_MIN_MARGIN: float = 0.05  # best match must beat 2nd-best by this much
     SPEAKER_MATCH_MIN_SEGMENT_SEC: float = 0.8  # ignore sub-second snippets when embedding
+    # Diarization speaker-count handling. 0 (default) = fully auto: pyannote estimates
+    # how many people spoke on its own (floor 1, no ceiling), with no dependency on
+    # the enrolled-contact count. Set > 0 only to cap clusters at (enrolled + this) if
+    # it ever over-splits one voice into several on noisy audio.
+    DIARIZATION_MAX_EXTRA_SPEAKERS: int = 0
 
     GEMINI_API_KEY: str | None = None
     GEMINI_MODEL: str = "gemini-2.5-flash"

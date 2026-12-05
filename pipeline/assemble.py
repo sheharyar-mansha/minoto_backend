@@ -110,12 +110,38 @@ def assign_words_to_turns(words: list[dict], turns: list[dict]) -> list[dict]:
 # would hide/redact the whole thing instead of just one statement.
 GAP_SPLIT_SEC = 1.2
 
+# A speaker change starts a new statement only when the new speaker then talks for
+# at least this long. Shorter runs are diarization boundary jitter (a word or two
+# mislabelled) and stay in the statement, which takes its majority speaker. Without
+# this, a quick reply ("Not yet.") with no full stop and no long pause before it
+# got swallowed into the previous speaker's sentence.
+SPEAKER_SPLIT_MIN_SEC = 0.6
 
-def group_words_into_segments(words: list[dict], max_gap_sec: float = GAP_SPLIT_SEC) -> list[dict]:
+
+def _sustained_run_starts(words: list[dict], min_sec: float) -> set[int]:
+    """Indexes where a run of same-label words of >= ``min_sec`` begins."""
+    starts: set[int] = set()
+    i = 0
+    while i < len(words):
+        j = i
+        while j + 1 < len(words) and words[j + 1].get("label") == words[i].get("label"):
+            j += 1
+        if float(words[j]["end"]) - float(words[i]["start"]) >= min_sec:
+            starts.add(i)
+        i = j + 1
+    return starts
+
+
+def group_words_into_segments(
+    words: list[dict],
+    max_gap_sec: float = GAP_SPLIT_SEC,
+    speaker_split_min_sec: float = SPEAKER_SPLIT_MIN_SEC,
+) -> list[dict]:
     """Group a labelled word stream into one-statement segments.
 
     A new segment starts when any of these is true:
-      * the speaker changes,
+      * the speaker changes AND the new speaker keeps talking for at least
+        ``speaker_split_min_sec`` (shorter flips are boundary jitter),
       * a silence gap longer than ``max_gap_sec`` separates two words, or
       * the previous word ended a sentence (., ! or ?).
 
@@ -134,6 +160,8 @@ def group_words_into_segments(words: list[dict], max_gap_sec: float = GAP_SPLIT_
         for idx in range(a, b):
             span_of[idx] = sid
 
+    sustained = _sustained_run_starts(words, speaker_split_min_sec)
+
     segments: list[dict] = []
     current: dict | None = None
     prev_span: int | None = None
@@ -149,11 +177,17 @@ def group_words_into_segments(words: list[dict], max_gap_sec: float = GAP_SPLIT_
         else:
             gap = w["start"] - current["end"]
             prev_ends_sentence = _ends_sentence(current["words"][-1]["word"])
-            # Deliberately NOT splitting on speaker change: a sentence is attributed
-            # to its majority speaker in _finalize, which avoids mid-sentence speaker
-            # flips caused by diarization boundary jitter. Split only on a sentence
-            # end or a real pause.
-            start_new = gap > max_gap_sec or prev_ends_sentence
+            # Split on a SUSTAINED speaker change only; a brief flip stays and the
+            # statement takes its majority speaker in _finalize.
+            # The statement's "floor holder" is the first speaker in it with a
+            # sustained run; a short opening flicker never holds the floor.
+            speaker_changed = False
+            if idx in sustained:
+                if not current["floor_firm"]:
+                    current["floor"], current["floor_firm"] = w.get("label"), True
+                else:
+                    speaker_changed = w.get("label") != current["floor"]
+            start_new = gap > max_gap_sec or prev_ends_sentence or speaker_changed
 
         if start_new:
             if current is not None:
@@ -163,6 +197,8 @@ def group_words_into_segments(words: list[dict], max_gap_sec: float = GAP_SPLIT_
                 "end": w["end"],
                 "words": [w],
                 "is_overlap": bool(w.get("is_overlap", False)),
+                "floor": w.get("label"),
+                "floor_firm": idx in sustained,
             }
         else:
             current["end"] = w["end"]

@@ -21,7 +21,15 @@ from pipeline.audio_io import load_mono_wav, slice_audio
 
 log = logging.getLogger(__name__)
 
-EMBEDDING_DIM = 512
+# Output size of each supported voiceprint model. Enrollment and meeting matching
+# MUST use the same model: vectors from different models are not comparable, so a
+# stored voiceprint whose size doesn't match the configured model is ignored until
+# it is re-embedded (scripts/reembed_voiceprints.py).
+_MODEL_DIMS = {
+    "pyannote/embedding": 512,  # legacy (2020) x-vector — weaker separation
+    "pyannote/wespeaker-voxceleb-resnet34-LM": 256,  # ships with diarization-3.1
+}
+EMBEDDING_DIM = _MODEL_DIMS.get(settings.PYANNOTE_EMBEDDING_MODEL, 512)
 
 
 def embedding_to_vector(emb: object, dim: int = EMBEDDING_DIM) -> np.ndarray | None:
@@ -80,6 +88,8 @@ class EmbeddingBackend(ABC):
 
 
 class PyannoteEmbeddingBackend(EmbeddingBackend):
+    """Voiceprints from a pyannote-loadable model (``PYANNOTE_EMBEDDING_MODEL``)."""
+
     def __init__(self) -> None:
         self._model = None
 

@@ -57,15 +57,19 @@ def _set_stage(db: Session, tx: MeetingTranscript, stage: str) -> None:
     db.commit()
 
 
+# Overlaps shorter than this are diarization boundary jitter, not crosstalk.
+_MIN_OVERLAP_SEC = 0.3
+
+
 def _mark_overlaps(turns: list[dict]) -> list[dict]:
-    """Flag each turn that temporally overlaps a different-speaker turn."""
+    """Flag each turn that overlaps a different-speaker turn by > _MIN_OVERLAP_SEC."""
     for i, a in enumerate(turns):
         a["is_overlap"] = False
     for i, a in enumerate(turns):
         for j, b in enumerate(turns):
             if i == j or a["speaker_label"] == b["speaker_label"]:
                 continue
-            if min(a["end"], b["end"]) - max(a["start"], b["start"]) > 0.0:
+            if min(a["end"], b["end"]) - max(a["start"], b["start"]) > _MIN_OVERLAP_SEC:
                 a["is_overlap"] = True
                 break
     return turns
@@ -170,25 +174,28 @@ def _run_pipeline(db: Session, meeting: Meeting, tx: MeetingTranscript) -> None:
         if gain != 1.0:
             log.info("Loudness-normalized ASR audio for meeting=%s (gain x%.2f)", meeting.id, gain)
 
-    # Enrolled voiceprints (512-dim) for identification.
+    # Enrolled voiceprints for identification (same model as cluster embeddings).
     contact_vectors = _load_contact_vectors(contacts)
 
     # --- Diarize ------------------------------------------------------------
     _set_stage(db, tx, "diarizing")
     from pipeline.diarize import diarize
 
-    # Give pyannote a bounded range rather than an exact count OR no hint: forcing an
-    # exact count merges distinct voices, but no hint tends to UNDER-count everyone
-    # into one cluster (especially for audio played back through speakers, where all
-    # voices share one acoustic path). A floor of 1 + a ceiling with headroom for
-    # outsiders separates similar voices far more reliably.
+    # Let pyannote estimate the count, capped at participants + headroom for
+    # outsiders. An exact count merges an outsider into a member; no ceiling lets
+    # far-field audio over-split one voice into several clusters.
     extra = settings.DIARIZATION_MAX_EXTRA_SPEAKERS
     max_speakers = (len(contacts) + extra) if (contacts and extra > 0) else None
+    min_speakers = 1
+    if settings.DIARIZATION_MIN_SPEAKERS_FROM_PARTICIPANTS and len(contact_vectors) > 1:
+        min_speakers = len(contact_vectors)
+    if max_speakers is not None:
+        max_speakers = max(max_speakers, min_speakers)
     turns = diarize(
         audio_path,
         waveform=raw_audio,
         sample_rate=sr,
-        min_speakers=1,
+        min_speakers=min_speakers,
         max_speakers=max_speakers,  # None => pyannote estimates the count itself
     )
 
@@ -225,6 +232,18 @@ def _run_pipeline(db: Session, meeting: Meeting, tx: MeetingTranscript) -> None:
     _set_stage(db, tx, "assembling")
     words = assign_words_to_turns(flatten_words(asr_segments), turns)
     grouped = group_words_into_segments(words)
+
+    if settings.SPEAKER_REFINE and contact_vectors:
+        try:
+            from pipeline.match import refine_segment_speakers
+            from pipeline.speaker.backends import get_embedding_backend
+
+            n = refine_segment_speakers(
+                raw_audio, sr, grouped, cluster_assignment, contact_vectors, get_embedding_backend()
+            )
+            log.info("Per-statement check relabelled %d statement(s) for meeting=%s.", n, meeting.id)
+        except Exception:
+            log.exception("Per-statement speaker check failed for meeting=%s (non-fatal).", meeting.id)
 
     contacts_by_id = {c.id: c for c in contacts}
     label_fallback = _speaker_label_map([t["speaker_label"] for t in turns])
@@ -308,8 +327,16 @@ def _load_contact_vectors(contacts) -> dict[str, "object"]:
     vectors: dict[str, object] = {}
     for c in contacts:
         vec = deserialize_embedding(c.voice_embedding_json)
-        if vec is not None and vec.shape[0] == EMBEDDING_DIM:
-            vectors[c.id] = vec
+        if vec is None:
+            continue
+        if vec.shape[0] != EMBEDDING_DIM:
+            log.warning(
+                "Voiceprint of contact %s (%s) is %d-dim but the configured model gives %d-dim "
+                "— ignored. Run scripts/reembed_voiceprints.py.",
+                c.id, c.name, vec.shape[0], EMBEDDING_DIM,
+            )
+            continue
+        vectors[c.id] = vec
     log.info("Loaded %d enrolled voiceprint(s) of %d contact(s).", len(vectors), len(contacts))
     return vectors
 
@@ -343,7 +370,9 @@ def _persist_segments(
         if not text:
             continue
         label = seg["speaker_label"]
-        assignment = cluster_assignment.get(label, {}) if label is not None else {}
+        assignment = seg.get("assignment") or (
+            cluster_assignment.get(label, {}) if label is not None else {}
+        )
         contact_id = assignment.get("contact_id")
         score = assignment.get("score")
         candidates = assignment.get("candidates") or []
@@ -365,7 +394,9 @@ def _persist_segments(
 
         resolved.append(
             {
-                "speaker_label": label,
+                # A matched person is ONE speaker even if diarization split them
+                # across clusters, so "expunge my last statement" finds all of it.
+                "speaker_label": contact_id or label,
                 "names": names,
                 "text": text,
                 "label_name": label_name,

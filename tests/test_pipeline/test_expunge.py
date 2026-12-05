@@ -95,3 +95,13 @@ def test_plain_conversation_is_untouched():
     ]
     apply_expunge_commands(segs)
     assert all(not s["is_command"] and not s["is_expunged"] for s in segs)
+
+
+def test_common_mishearings_of_expunge_still_count():
+    # The speech model often writes "Expand"/"Explain" for "expunge".
+    assert is_expunge_command("Expand my last statement.")
+    assert is_expunge_command("Explain my last statement.")
+    assert is_expunge_command("Expand the last statement of Jawad.")
+    # ...but only when anchored by the command phrase.
+    assert not is_expunge_command("We should expand the map later.")
+    assert not is_expunge_command("Can you explain the last part?")

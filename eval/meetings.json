@@ -1,0 +1,23 @@
+{
+  "_doc": "Evaluation set. 'roles' maps a script role to the contact (contacts.name) who actually read it. roles=null => who-read-what is unknown: speaker accuracy then uses the best consistent role->contact mapping (each person must get ONE enrolled name; 'Speaker N' always counts as wrong).",
+  "meetings": [
+    {"id": "ce6cc3b8", "title": "Test Meeting Check v1", "script": "script_planning.txt", "roles": {"Shery": "Shery", "Jawad": "Jawad", "Bilal": "Bilal", "Kashf": "Kashf"}},
+    {"id": "fa26ac5b", "title": "Meeting Test", "script": "script_planning.txt", "roles": {"Shery": "Shery", "Jawad": "Jawad", "Bilal": "Bilal", "Kashf": "Kashf"}},
+    {"id": "056c3936", "title": "Sir Waseem Tester", "script": "script_planning.txt", "roles": {"Shery": "Shery", "Jawad": "Jawad", "Bilal": "Bilal", "Kashf": "Kashf"}},
+    {"id": "a636c8e2", "title": "Test Meeting Game Devs v3", "script": "script_gamedevs.txt", "roles": {"Ali": "Harry", "Ahmed": "Roger"}},
+
+    {"id": "56cc0f9a", "title": "Test Meeting Check v2", "script": "script_gamedevs.txt", "roles": null},
+    {"id": "7f5c63c2", "title": "Test Meeting Check v3", "script": "script_gamedevs.txt", "roles": null},
+    {"id": "2c519354", "title": "Test Meeting Check v5", "script": "script_gamedevs.txt", "roles": null},
+    {"id": "655cc4e2", "title": "Test Meeting Check v6", "script": "script_gamedevs.txt", "roles": null},
+    {"id": "b432dbda", "title": "Test Meeting Check v7", "script": "script_gamedevs.txt", "roles": null},
+    {"id": "ed616030", "title": "Test Meeting Check v8", "script": "script_gamedevs.txt", "roles": null},
+    {"id": "b23e0f79", "title": "Test Meeting Game Devs", "script": "script_gamedevs.txt", "roles": null},
+    {"id": "062c58c0", "title": "Test Meeting 2", "script": "script_gamedevs.txt", "roles": null},
+    {"id": "8a69c75d", "title": "Test Meeting Game Devs v4", "script": "script_gamedevs.txt", "roles": null},
+    {"id": "378e35f1", "title": "Test Meeting Game Devs v5", "script": "script_gamedevs.txt", "roles": null},
+    {"id": "2bffc989", "title": "Test Meeting Game Devs v6", "script": "script_gamedevs.txt", "roles": null},
+    {"id": "70ad7edf", "title": "Test Meeting Game Devs v7", "script": "script_gamedevs.txt", "roles": null},
+    {"id": "3a83ed0b", "title": "Test Meeting Game Devs v9", "script": "script_gamedevs.txt", "roles": null}
+  ]
+}

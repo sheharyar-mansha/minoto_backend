@@ -10,8 +10,9 @@ diarized speaker cluster should correspond to exactly one enrolled contact. We:
      3.1 diarizes with wespeaker (256-dim), which is **not** comparable to the
      enrollment vectors. A runtime assert + unit test guard the 512-dim contract.
 
-  2. Build a cluster x contact cosine matrix and solve a 1:1 assignment with the
-     Hungarian algorithm (``scipy.optimize.linear_sum_assignment``).
+  2. Each cluster takes its best-matching contact. Several clusters may share a
+     contact only if their own voiceprints are alike (one person that diarization
+     over-split); otherwise only the strongest claimant keeps the name.
 
   3. Accept a pair only when the cosine clears ``SPEAKER_MATCH_MIN_SCORE`` *and*
      beats the cluster's second-best contact by ``SPEAKER_MATCH_MIN_MARGIN``;
@@ -28,7 +29,6 @@ from __future__ import annotations
 import logging
 
 import numpy as np
-from scipy.optimize import linear_sum_assignment
 
 from config.settings import settings
 from pipeline.audio_io import slice_audio
@@ -36,10 +36,15 @@ from pipeline.speaker.backends import EMBEDDING_DIM, normalize_embedding_vector
 
 log = logging.getLogger(__name__)
 
-__all__ = ["cosine", "match_clusters", "build_cluster_vectors"]
+__all__ = ["cosine", "match_clusters", "build_cluster_vectors", "refine_segment_speakers"]
 
 # Cap on how much of a cluster's speech we pool before embedding.
 _MAX_POOL_SECONDS = 18.0
+# Below this much overlap-free speech, embed the cluster from all its speech instead.
+_MIN_CLEAN_SECONDS = 2.0
+# Two clusters that pick the same contact are kept as the same person (an
+# over-split voice) when their own voiceprints are at least this similar.
+_SAME_PERSON_COSINE = 0.5
 
 
 def cosine(a: np.ndarray, b: np.ndarray) -> float:
@@ -55,6 +60,46 @@ def cosine(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.dot(a, b) / (na * nb))
 
 
+def _subtract(span: tuple[float, float], others: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """Remove every ``others`` interval from ``span``; return the leftover pieces."""
+    pieces = [span]
+    for os_, oe in others:
+        nxt = []
+        for s, e in pieces:
+            if oe <= s or os_ >= e:
+                nxt.append((s, e))
+                continue
+            if os_ > s:
+                nxt.append((s, os_))
+            if oe < e:
+                nxt.append((oe, e))
+        pieces = nxt
+    return pieces
+
+
+def clean_spans_by_label(turns: list[dict], min_piece_sec: float) -> dict[str, list[tuple[float, float]]]:
+    """Per cluster, the parts of its turns where NO other cluster is talking.
+
+    Overlapped speech muddies an embedding, but on roomy / far-field audio pyannote
+    marks many small overlaps, so discarding a WHOLE turn whenever it touches another
+    speaker (the old rule) left entire clusters with zero usable audio -> no vector
+    -> "Speaker N". Cutting out just the overlapped part keeps most of the speech.
+    """
+    by_label: dict[str, list[tuple[float, float]]] = {}
+    for t in turns:
+        by_label.setdefault(str(t["speaker_label"]), []).append((float(t["start"]), float(t["end"])))
+    out: dict[str, list[tuple[float, float]]] = {}
+    for label, spans in by_label.items():
+        others = [
+            (float(t["start"]), float(t["end"])) for t in turns if str(t["speaker_label"]) != label
+        ]
+        pieces = []
+        for span in spans:
+            pieces.extend(p for p in _subtract(span, others) if p[1] - p[0] >= min_piece_sec)
+        out[label] = pieces
+    return out
+
+
 def build_cluster_vectors(
     audio: np.ndarray,
     sr: int,
@@ -64,46 +109,46 @@ def build_cluster_vectors(
     min_segment_sec: float | None = None,
     max_pool_seconds: float = _MAX_POOL_SECONDS,
 ) -> dict[str, np.ndarray]:
-    """Pool each cluster's cleanest non-overlapping speech and embed it (512-dim).
+    """Pool each cluster's cleanest speech and embed it.
 
-    Args:
-        audio: decoded mono/16k waveform for the whole recording.
-        sr: sample rate.
-        turns: diarized turns ``[{start, end, speaker_label, is_overlap?}]``.
-        backend: a ``PyannoteEmbeddingBackend`` (pyannote/embedding, 512-dim).
+    Uses the overlap-free parts of the cluster's turns (longest first, up to
+    ``max_pool_seconds``). If a cluster has under ``_MIN_CLEAN_SECONDS`` of clean
+    speech, it falls back to ALL its speech: a slightly muddied voiceprint still
+    identifies someone far more often than no voiceprint at all.
 
-    Returns:
-        ``{speaker_label: 512-dim unit-ish vector}`` for clusters we could embed.
+    Returns ``{speaker_label: vector}`` for clusters we could embed.
     """
     if min_segment_sec is None:
         min_segment_sec = settings.SPEAKER_MATCH_MIN_SEGMENT_SEC
 
-    # Group turns per cluster, preferring non-overlapping, longest-first spans.
-    by_label: dict[str, list[dict]] = {}
-    for t in turns:
-        if t.get("is_overlap"):
-            continue  # overlapped speech muddies the embedding
-        dur = float(t["end"]) - float(t["start"])
-        if dur < min_segment_sec:
-            continue
-        by_label.setdefault(str(t["speaker_label"]), []).append(t)
-
+    clean = clean_spans_by_label(turns, min_piece_sec=min_segment_sec)
     vectors: dict[str, np.ndarray] = {}
-    for label, cluster_turns in by_label.items():
-        cluster_turns.sort(key=lambda x: (x["end"] - x["start"]), reverse=True)
+    for label in sorted({str(t["speaker_label"]) for t in turns}):
+        spans = clean.get(label, [])
+        clean_sec = sum(e - s for s, e in spans)
+        source = "clean"
+        if clean_sec < _MIN_CLEAN_SECONDS:
+            spans = [
+                (float(t["start"]), float(t["end"]))
+                for t in turns
+                if str(t["speaker_label"]) == label and float(t["end"]) - float(t["start"]) >= 0.3
+            ]
+            source = "all"
+        spans.sort(key=lambda x: x[1] - x[0], reverse=True)
 
         pooled: list[np.ndarray] = []
         pooled_sec = 0.0
-        for t in cluster_turns:
+        for s, e in spans:
             if pooled_sec >= max_pool_seconds:
                 break
-            chunk = slice_audio(audio, sr, float(t["start"]), float(t["end"]))
+            chunk = slice_audio(audio, sr, s, e)
             if chunk.size == 0:
                 continue
             pooled.append(chunk)
             pooled_sec += chunk.size / sr
 
-        if not pooled:
+        if pooled_sec < 0.5:
+            log.info("Cluster %s: only %.1fs of speech — not embedded.", label, pooled_sec)
             continue
         waveform = np.concatenate(pooled)
         vec = backend.embed_waveform(waveform, sr)
@@ -111,12 +156,15 @@ def build_cluster_vectors(
         if vec is None:
             continue
 
-        # CRITICAL INVARIANT: enrollment & cluster vectors must both be 512-dim.
+        # CRITICAL INVARIANT: cluster vectors come from the SAME model as the
+        # enrollment voiceprints (PYANNOTE_EMBEDDING_MODEL), so sizes must agree.
         assert vec.shape[0] == EMBEDDING_DIM, (
             f"cluster '{label}' embedding has dim {vec.shape[0]}, expected {EMBEDDING_DIM}; "
-            "diarization's internal (256-dim) embeddings must never be used here."
+            "cluster and enrollment vectors must come from the same embedding model."
         )
         vectors[label] = vec
+        log.info("Cluster %s: embedded %.1fs (%s speech; %.1fs clean available).",
+                 label, pooled_sec, source, clean_sec)
 
     log.info("Built %d cluster embedding(s).", len(vectors))
     return vectors
@@ -128,8 +176,9 @@ def match_clusters(
     *,
     min_score: float | None = None,
     min_margin: float | None = None,
+    same_person_cosine: float = _SAME_PERSON_COSINE,
 ) -> dict[str, dict]:
-    """Assign clusters to contacts 1:1 with thresholded Hungarian matching.
+    """Assign clusters to contacts (many clusters may map to one over-split person).
 
     Pure function: pass vectors, get decisions. No audio, no models.
 
@@ -168,36 +217,104 @@ def match_clusters(
     if not contact_ids:
         return result
 
-    # Hungarian assignment on cost = -cosine (maximise total similarity).
-    cost = np.zeros((len(labels), len(contact_ids)), dtype=np.float64)
-    for i, lab in enumerate(labels):
-        row = dict(sims[lab])
-        for j, cid in enumerate(contact_ids):
-            cost[i, j] = -row[cid]
-
-    rows, cols = linear_sum_assignment(cost)
-    for i, j in zip(rows, cols):
-        lab = labels[i]
+    # 1. Each cluster provisionally takes its own best contact when the score is
+    #    convincing and clearly ahead of the runner-up.
+    claims: dict[str, list[str]] = {}
+    for lab in labels:
         scored = sims[lab]
         best_id, best_score = scored[0]
         # Single enrolled contact => no runner-up, so the margin test is vacuous and
         # only min_score gates acceptance. Intended, not a bug.
         second_score = scored[1][1] if len(scored) > 1 else -1.0
-        assigned_id = contact_ids[j]
-        assigned_score = dict(scored)[assigned_id]
-        # match_score keeps reporting the cluster's BEST cosine (== candidates[0], set
-        # when result[lab] was initialised); we don't overwrite it with the
-        # Hungarian-assigned contact's score, which can differ on a rejected cluster.
+        if best_score >= min_score and (best_score - second_score) >= min_margin:
+            claims.setdefault(best_id, []).append(lab)
 
-        margin = best_score - second_score
-        # Accept only the cluster's own best contact, and only when both the
-        # absolute score and the lead over the runner-up are convincing.
-        if (
-            assigned_id == best_id
-            and assigned_score >= min_score
-            and margin >= min_margin
-        ):
-            result[lab]["contact_id"] = assigned_id
-            result[lab]["status"] = "matched"
+    # 2. Several clusters may claim the same contact. Diarization often splits ONE
+    #    voice into two clusters on far-field audio, so a strict 1:1 assignment
+    #    left the second half as "Speaker N". Keep every claimant whose own
+    #    voiceprint resembles the strongest claimant's (same person, over-split);
+    #    drop the rest (a different voice that merely sounds closest to them).
+    for cid, labs in claims.items():
+        labs.sort(key=lambda lab: dict(sims[lab])[cid], reverse=True)
+        anchor = cluster_vectors[labs[0]]
+        for i, lab in enumerate(labs):
+            same = i == 0 or cosine(cluster_vectors[lab], anchor) >= same_person_cosine
+            if same:
+                result[lab]["contact_id"] = cid
+                result[lab]["status"] = "matched"
+            else:
+                log.info("Cluster %s also closest to %s but voice differs from %s — left unknown.",
+                         lab, cid, labs[0])
 
+    for lab in labels:
+        log.info("Cluster %s -> %s (top: %s)", lab, result[lab]["contact_id"] or "unknown",
+                 ", ".join(f"{c[:8]}={v:.2f}" for c, v in sims[lab][:3]))
     return result
+
+
+def refine_segment_speakers(
+    audio: np.ndarray,
+    sr: int,
+    segments: list[dict],
+    cluster_assignment: dict[str, dict],
+    contact_vectors: dict[str, np.ndarray],
+    backend,
+    *,
+    min_sec: float | None = None,
+    min_score: float | None = None,
+    min_margin: float | None = None,
+    min_gain: float | None = None,
+) -> int:
+    """Second opinion per statement: fix statements a merged cluster mislabelled.
+
+    Diarization sometimes lumps two people into one cluster for part of a meeting,
+    and then every statement in it gets the cluster's name. Here each statement
+    long enough to embed reliably is compared to the voiceprints on its own; it is
+    relabelled only when it clearly belongs to someone else:
+      * its best contact clears ``min_score`` and beats the runner-up by ``min_margin``,
+      * and beats the cluster's contact by at least ``min_gain``.
+
+    Sets ``seg["assignment"]`` on relabelled segments (same shape as a
+    cluster_assignment entry) and returns how many were changed.
+    """
+    min_sec = settings.SPEAKER_REFINE_MIN_SEC if min_sec is None else min_sec
+    min_score = settings.SPEAKER_MATCH_MIN_SCORE if min_score is None else min_score
+    min_margin = settings.SPEAKER_MATCH_MIN_MARGIN if min_margin is None else min_margin
+    min_gain = settings.SPEAKER_REFINE_MIN_GAIN if min_gain is None else min_gain
+    if not contact_vectors or len(contact_vectors) < 2:
+        return 0
+
+    changed = 0
+    for seg in segments:
+        if seg.get("is_overlap") or (seg["end"] - seg["start"]) < min_sec:
+            continue
+        current = cluster_assignment.get(seg.get("speaker_label"), {}).get("contact_id")
+        if current is None:
+            continue  # unknown clusters (outsiders) are never pulled into a member
+        chunk = slice_audio(audio, sr, seg["start"], seg["end"])
+        vec = normalize_embedding_vector(backend.embed_waveform(chunk, sr)) if chunk.size else None
+        if vec is None or vec.shape[0] != EMBEDDING_DIM:
+            continue
+        scored = sorted(
+            ((cid, cosine(vec, cv)) for cid, cv in contact_vectors.items()),
+            key=lambda x: x[1],
+            reverse=True,
+        )
+        (best_id, best), (_, second) = scored[0], scored[1]
+        cur_score = dict(scored).get(current, -1.0)
+        if (
+            best_id != current
+            and best >= min_score
+            and best - second >= min_margin
+            and best - cur_score >= min_gain
+        ):
+            seg["assignment"] = {
+                "contact_id": best_id,
+                "score": best,
+                "status": "matched",
+                "candidates": [cid for cid, _ in scored[:2]],
+            }
+            changed += 1
+            log.info("Statement @%.1fs relabelled %s -> %s (%.2f vs %.2f)",
+                     seg["start"], current[:8], best_id[:8], best, cur_score)
+    return changed

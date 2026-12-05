@@ -26,12 +26,22 @@ import re
 
 __all__ = ["apply_expunge_commands", "is_expunge_command", "find_command_word_spans"]
 
+# "Expunge" is a rare word and the speech model often mishears it ("Expand my last
+# statement", "Explain my last statement"). The words after it ("my last
+# statement" / "last statement of") are distinctive enough to anchor the command,
+# so these common mishearings are accepted as the trigger word too.
+_TRIGGER_WORDS = (
+    "expunge", "expunges", "expunged", "expung", "expunch", "expand", "expanded",
+    "explain", "explained", "expense", "expanse", "spunge",
+)
+_TRIGGER = r"(?:" + "|".join(_TRIGGER_WORDS) + r")"
+
 # "expunge my last statement"
-_MY_RE = re.compile(r"\bexpunge\s+my\s+last\s+statement\b", re.IGNORECASE)
+_MY_RE = re.compile(r"\b" + _TRIGGER + r"\s+my\s+last\s+statement\b", re.IGNORECASE)
 # "expunge [the] last statement of <name...>" — capture a generous trailing run;
 # the first name word is what actually resolves the speaker.
 _NAMED_RE = re.compile(
-    r"\bexpunge\s+(?:the\s+)?last\s+statement\s+of\s+([A-Za-z][A-Za-z '\-]*)",
+    r"\b" + _TRIGGER + r"\s+(?:the\s+)?last\s+statement\s+of\s+([A-Za-z][A-Za-z '\-]*)",
     re.IGNORECASE,
 )
 
@@ -60,7 +70,7 @@ def find_command_word_spans(words: list[dict]) -> list[tuple[int, int]]:
     spans: list[tuple[int, int]] = []
     i = 0
     while i < n:
-        if toks[i] == "expunge":
+        if toks[i] in _TRIGGER_WORDS:
             # "expunge my last statement"
             if toks[i + 1 : i + 4] == ["my", "last", "statement"]:
                 spans.append((i, i + 4))

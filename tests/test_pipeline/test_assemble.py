@@ -136,3 +136,26 @@ def test_gap_split_applies_to_single_unknown_speaker():
     assert len(segs) == 2
     assert segs[0]["text"] == "real statement"
     assert segs[1]["text"] == "expunge my last statement"
+
+
+def test_sustained_speaker_change_without_punctuation_splits():
+    # B replies with no full stop and only a short pause: a real turn (>= 0.6s),
+    # so it must become its own statement instead of being swallowed by A.
+    words = [
+        _w("we", 0.0, 0.3, "A"), _w("should", 0.35, 0.7, "A"), _w("go", 0.75, 1.0, "A"),
+        _w("not", 1.3, 1.6, "B"), _w("yet", 1.65, 2.0, "B"),
+    ]
+    segs = group_words_into_segments(words)
+    assert [s["speaker_label"] for s in segs] == ["A", "B"]
+    assert [s["text"] for s in segs] == ["we should go", "not yet"]
+
+
+def test_brief_speaker_flip_inside_run_does_not_split():
+    # A one-word (0.3s) flip to B in the middle of A's run is jitter, not a turn.
+    words = [
+        _w("we", 0.0, 0.3, "A"), _w("should", 0.35, 0.7, "B"),
+        _w("go", 0.75, 1.0, "A"), _w("now", 1.05, 1.4, "A"),
+    ]
+    segs = group_words_into_segments(words)
+    assert len(segs) == 1
+    assert segs[0]["speaker_label"] == "A"

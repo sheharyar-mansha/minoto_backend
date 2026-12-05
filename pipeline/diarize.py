@@ -16,7 +16,6 @@ pyannote model is constructed — we do that at import time here.
 from __future__ import annotations
 
 import logging
-from functools import lru_cache
 from pathlib import Path
 
 import hf_hub_compat
@@ -35,13 +34,23 @@ log = logging.getLogger(__name__)
 __all__ = ["diarize", "get_diarization_pipeline"]
 
 
-@lru_cache(maxsize=1)
+_PIPELINE = None
+
+
 def get_diarization_pipeline():
     """Load and cache the pyannote diarization pipeline, or return None.
 
     Returns None (never raises) when the token is missing or the model cannot be
-    loaded, so callers can degrade to ASR-only.
+    loaded, so callers can degrade to ASR-only. Only a SUCCESSFUL load is cached:
+    a transient failure must not disable diarization until the server restarts.
     """
+    global _PIPELINE
+    if _PIPELINE is None:
+        _PIPELINE = _load_diarization_pipeline()
+    return _PIPELINE
+
+
+def _load_diarization_pipeline():
     if not settings.PYANNOTE_AUTH_TOKEN:
         log.warning("PYANNOTE_AUTH_TOKEN not set — diarization disabled (ASR-only).")
         return None

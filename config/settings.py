@@ -53,16 +53,33 @@ class Settings(BaseSettings):
 
     # Speaker identification (match diarized clusters to enrolled contacts).
     PYANNOTE_DIARIZATION_MODEL: str = "pyannote/speaker-diarization-3.1"
-    PYANNOTE_EMBEDDING_MODEL: str = "pyannote/embedding"  # 512-dim, used for BOTH enrollment and match
+    # Voiceprint model, used for BOTH enrollment and matching. wespeaker (256-dim)
+    # is the model diarization-3.1 itself uses, already in the local cache, and
+    # separates voices far better than the legacy "pyannote/embedding" (512-dim).
+    # Changing it requires re-embedding stored voiceprints:
+    #   .venv/bin/python scripts/reembed_voiceprints.py
+    PYANNOTE_EMBEDDING_MODEL: str = "pyannote/wespeaker-voxceleb-resnet34-LM"
     PYANNOTE_AUTH_TOKEN: str | None = None  # needs the gated diarization models accepted on HF
     SPEAKER_MATCH_MIN_SCORE: float = 0.35  # min cosine to accept a cluster->contact match
     SPEAKER_MATCH_MIN_MARGIN: float = 0.05  # best match must beat 2nd-best by this much
     SPEAKER_MATCH_MIN_SEGMENT_SEC: float = 0.8  # ignore sub-second snippets when embedding
-    # Diarization speaker-count handling. 0 (default) = fully auto: pyannote estimates
-    # how many people spoke on its own (floor 1, no ceiling), with no dependency on
-    # the enrolled-contact count. Set > 0 only to cap clusters at (enrolled + this) if
-    # it ever over-splits one voice into several on noisy audio.
-    DIARIZATION_MAX_EXTRA_SPEAKERS: int = 0
+    # Per-statement second opinion (fixes statements inside a cluster that merged
+    # two people). Only statements at least this long are re-checked, and one is
+    # relabelled only if its best contact beats the cluster's contact by MIN_GAIN.
+    SPEAKER_REFINE: bool = True
+    SPEAKER_REFINE_MIN_SEC: float = 1.0
+    SPEAKER_REFINE_MIN_GAIN: float = 0.1
+    # Diarization speaker-count handling: pyannote estimates how many people spoke,
+    # capped at (meeting participants + this) so far-field audio can't explode into
+    # many clusters, while leaving room for un-enrolled outsiders. Never an exact
+    # count (that merges an outsider into a member). 0 = no ceiling at all.
+    DIARIZATION_MAX_EXTRA_SPEAKERS: int = 2
+    # Floor the speaker count at the number of participants with a voiceprint.
+    # Every participant is enrolled and expected to talk, and on far-field audio
+    # pyannote tends to UNDER-count (lumping 2-3 people into one cluster). Any
+    # over-split this causes is absorbed by the matcher (same-voice clusters share
+    # a name), so the floor is the safer error.
+    DIARIZATION_MIN_SPEAKERS_FROM_PARTICIPANTS: bool = True
 
     GEMINI_API_KEY: str | None = None
     GEMINI_MODEL: str = "gemini-2.5-flash"

@@ -1,0 +1,62 @@
+Shery: Alright guys, the purpose of today's meeting is to finalize the concept of our game, decide on the technology stack, and distribute development responsibilities.
+Jawad: I was thinking we could develop an open-world multiplayer survival game where players collect resources, build shelters, and fight enemies.
+Bilal: An open-world game sounds interesting, but it might be too ambitious considering our development timeline.
+Jawad: We could start with a small map and expand it through future updates.
+Kashf: I agree. For the initial release, we should focus on the core gameplay rather than making a massive world with incomplete features.
+Shery: Exactly. Let's limit the first version to a single map with a maximum of eight players per session.
+Bilal: By the way, did anyone watch the new episode of that Netflix series yesterday? The ending was terrible.
+Jawad: Don't spoil it, bro. I'm watching it tonight.
+Shery: Anyway, what game engine are we planning to use?
+Bilal: I would recommend Unity because we're already familiar with C#, and it has plenty of resources for multiplayer development.
+Kashf: Unreal Engine would give us better graphics, but Unity might be more practical for our team size.
+Shery: Alright, Unity it is. We'll initially target Windows and consider other platforms after the first release.
+Jawad: What about the combat system? Should we have both melee and ranged weapons?
+Shery: Yes, but keep it simple for the prototype. Basic melee combat and two ranged weapon types should be enough.
+Kashf: We also need a proper inventory system. Players should be able to collect, store, equip, and drop items.
+Kashf: And I think the inventory should have a limited capacity so that players have to manage their resources strategically.
+Bilal: That makes sense. I'll design the inventory system with twenty available slots for now.
+Jawad: Speaking of inventory, I ordered a new mechanical keyboard yesterday. It should arrive tomorrow.
+Bilal: Which switches did you get?
+Jawad: Brown switches. I didn't want something excessively loud.
+Shery: Guys, we'll discuss keyboards later. Let's talk about multiplayer networking.
+Bilal: We could use Photon Fusion for multiplayer. It would save us considerable development time compared to building our own networking solution.
+Shery: Can you research its pricing and player limitations before Thursday?
+Bilal: Sure, I'll compare Photon Fusion with Unity Netcode and share my findings.
+Kashf: What kind of visual style are we targeting? Realistic graphics or something stylized?
+Jawad: I would prefer stylized graphics. They're easier to optimize, and we won't need extremely detailed assets.
+Kashf: Great. I'll prepare some visual references and design the main menu, inventory interface, health bar, and settings screen.
+Shery: Make sure the interface is consistent and doesn't occupy too much of the player's screen.
+Jawad: Oh, has anyone submitted the professional practices assignment? I think the deadline was yesterday.
+Bilal: Wait, seriously? I thought it was next week.
+Kashf: No, it was yesterday. I submitted mine in the afternoon.
+Bilal: Well, that's unfortunate.
+Shery: Moving on, we need to establish a proper development timeline. I suggest completing the playable prototype within four weeks.
+Jawad: Four weeks should be enough if we focus on player movement, combat, resource collection, and basic enemy behavior.
+Bilal: Multiplayer synchronization might take longer, though. Especially when multiple players interact with the same objects.
+Shery: Then we'll develop the core mechanics in single-player mode first and integrate multiplayer during the third week.
+Kashf: We should also have a shared repository and a proper branching strategy. Otherwise, we'll constantly run into merge conflicts.
+Shery: I'll create a GitHub repository tonight. We'll use a staging branch for integration and separate feature branches for development.
+Bilal: Please configure Git LFS as well. Unity assets can become quite large.
+Shery: Good point. I'll include that in the repository setup.
+Jawad: Should we have a day-and-night cycle? It could make the survival experience more interesting, especially if enemies become more aggressive at night.
+Kashf: That's a good feature, but I would keep it as a secondary priority until the basic mechanics are stable.
+Jawad: Fair enough. I'll add it to the feature backlog.
+Bilal: Does anyone want to grab something to eat after this meeting? I haven't had breakfast yet.
+Kashf: There's a new pizza place near campus. We could try that.
+Jawad: Their prices are ridiculous, though.
+Shery: Alright, we're almost finished. Let's finalize everyone's responsibilities.
+Jawad: I'll handle player movement, combat mechanics, enemy AI, and resource collection. I'll aim to complete the movement and basic combat systems by next Monday.
+Kashf: I'll handle UI and UX design, visual direction, and game assets. I'll share the initial interface designs by Friday evening.
+Bilal: I'll work on inventory management, multiplayer networking, and game-state synchronization. I'll complete the networking research by Thursday.
+Shery: I'll handle project architecture, repository management, environment setup, and integration of the individual modules.
+Kashf: We should also schedule regular testing sessions instead of waiting until the prototype is complete.
+Shery: Agreed. Every Saturday, we'll test the latest integrated build, document bugs, and prioritize fixes for the following week.
+Bilal: We can use GitHub Issues to report bugs and track development tasks.
+Jawad: One more thing. Have we decided on a name for the game?
+Kashf: What about "Beyond the Wild"?
+Bilal: Sounds decent, but we should check whether another game already uses that name.
+Shery: Let's keep it as a temporary working title. We'll finalize the name before the prototype release.
+Jawad: Sounds good. Now can we finally go get something to eat?
+Shery: Yeah, we're done. Our next progress meeting will be on Monday at 2 PM. Make sure everyone brings an update on their assigned tasks.
+Kashf: Perfect. I'll share the design references in our group tonight.
+Bilal: Alright, see you guys.

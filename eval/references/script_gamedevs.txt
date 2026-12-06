@@ -1,0 +1,27 @@
+Ali: Alright, let's start with the progress of our multiplayer game. Have you completed the matchmaking system?
+Ahmed: The basic matchmaking system is working, but there's an issue where players occasionally get disconnected while joining a lobby.
+Ahmed: I suspect it's related to the connection timeout. I'll investigate it and try to resolve it by Thursday.
+Ali: Perfect. We need that fixed before releasing the beta version next Monday.
+Ahmed: By the way, did you watch the football match last night? I genuinely wasn't expecting that result.
+Ali: Yeah, the second half was amazing. I stayed awake until three in the morning watching it.
+Ali: Anyway, I've completed the main menu and settings screen, but we still need to implement the graphics quality options.
+Ahmed: We should provide three presets: Low, Medium, and High. That would help players with older computers.
+Ali: Agreed. I'll implement those presets by Friday.
+Ahmed: Speaking of computers, I'm thinking about buying a new monitor. My current one has terrible colors.
+Ali: Get an IPS monitor. They're generally better for color accuracy.
+Ahmed: Yeah, I'll probably order one next month. Also, I completely forgot to pay my internet bill yesterday.
+Ali: Moving on, what about the enemy AI? During our last testing session, enemies were getting stuck behind walls.
+Ahmed: That's a navigation mesh issue. I'll regenerate the navigation mesh and improve obstacle detection.
+Ali: Great. Let's also reduce the enemy movement speed by twenty percent. The current difficulty is too high for beginners.
+Ahmed: Agreed. We can introduce different difficulty levels in a future update.
+Ahmed: Oh, did you try the new pizza place near campus? Their prices are surprisingly reasonable.
+Ali: Not yet. We should go there sometime this weekend.
+Ali: Regarding the beta release, I suggest inviting twenty testers and collecting their feedback through a Google Form.
+Ahmed: That's a good idea. We should specifically ask about performance, gameplay difficulty, connectivity, and any bugs they encounter.
+Ali: I'll prepare the feedback form and distribute the beta invitations by Sunday.
+Ahmed: I'll also add a basic FPS counter and error logging system before the release.
+Ali: One more thing. We should postpone the character customization feature until the next update. It's not essential for the beta.
+Ahmed: Agreed. Let's prioritize stability over additional features.
+Ali: Alright, our next progress meeting will be on Saturday at 4 PM. We'll review the remaining bugs and decide whether the game is ready for release.
+Ahmed: Sounds good. I'll have the updated multiplayer build ready before then.
+Ali: Perfect. That's everything for today.

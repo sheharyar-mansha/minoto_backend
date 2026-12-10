@@ -264,6 +264,9 @@ def refine_segment_speakers(
     min_score: float | None = None,
     min_margin: float | None = None,
     min_gain: float | None = None,
+    outsider_max_score: float | None = None,
+    outsider_min_sec: float | None = None,
+    outsider_min_words: int | None = None,
 ) -> int:
     """Second opinion per statement: fix statements a merged cluster mislabelled.
 
@@ -274,6 +277,10 @@ def refine_segment_speakers(
       * its best contact clears ``min_score`` and beats the runner-up by ``min_margin``,
       * and beats the cluster's contact by at least ``min_gain``.
 
+    A statement that sounds like nobody enrolled (below ``outsider_max_score``
+    against its cluster's member and below ``min_score`` against everyone, and at
+    least ``outsider_min_sec`` long with ``outsider_min_words`` words) is marked an outsider instead: unknown speaker.
+
     Sets ``seg["assignment"]`` on relabelled segments (same shape as a
     cluster_assignment entry) and returns how many were changed.
     """
@@ -281,6 +288,12 @@ def refine_segment_speakers(
     min_score = settings.SPEAKER_MATCH_MIN_SCORE if min_score is None else min_score
     min_margin = settings.SPEAKER_MATCH_MIN_MARGIN if min_margin is None else min_margin
     min_gain = settings.SPEAKER_REFINE_MIN_GAIN if min_gain is None else min_gain
+    if outsider_max_score is None:
+        outsider_max_score = settings.SPEAKER_OUTSIDER_MAX_SCORE
+    if outsider_min_sec is None:
+        outsider_min_sec = settings.SPEAKER_OUTSIDER_MIN_SEC
+    if outsider_min_words is None:
+        outsider_min_words = settings.SPEAKER_OUTSIDER_MIN_WORDS
     if not contact_vectors or len(contact_vectors) < 2:
         return 0
 
@@ -317,4 +330,21 @@ def refine_segment_speakers(
             changed += 1
             log.info("Statement @%.1fs relabelled %s -> %s (%.2f vs %.2f)",
                      seg["start"], current[:8], best_id[:8], best, cur_score)
+        elif (
+            outsider_max_score > 0
+            and cur_score < outsider_max_score
+            and best < min_score
+            and (seg["end"] - seg["start"]) >= outsider_min_sec
+            and len(seg.get("words") or seg.get("text", "").split()) >= outsider_min_words
+        ):
+            seg["assignment"] = {
+                "contact_id": None,
+                "score": best,
+                "status": "unknown",
+                "candidates": [cid for cid, _ in scored[:2]],
+                "outsider": True,
+            }
+            changed += 1
+            log.info("Statement @%.1fs marked outsider (was %s %.2f, best %.2f)",
+                     seg["start"], current[:8], cur_score, best)
     return changed

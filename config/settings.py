@@ -69,6 +69,14 @@ class Settings(BaseSettings):
     SPEAKER_REFINE: bool = True
     SPEAKER_REFINE_MIN_SEC: float = 1.0
     SPEAKER_REFINE_MIN_GAIN: float = 0.1
+    # Outsiders: a statement (at least OUTSIDER_MIN_SEC long) that scores below
+    # OUTSIDER_MAX_SCORE against its cluster's member AND below MATCH_MIN_SCORE
+    # against everyone is someone not enrolled (e.g. a passer-by diarization lumped
+    # into a member's cluster) -> shown as "Unknown speaker". 0 disables. Very short
+    # replies ("Not yet.") carry too little voice to judge, hence MIN_WORDS.
+    SPEAKER_OUTSIDER_MAX_SCORE: float = 0.25
+    SPEAKER_OUTSIDER_MIN_SEC: float = 1.5
+    SPEAKER_OUTSIDER_MIN_WORDS: int = 4
     # Diarization speaker-count handling: pyannote estimates how many people spoke,
     # capped at (meeting participants + this) so far-field audio can't explode into
     # many clusters, while leaving room for un-enrolled outsiders. Never an exact

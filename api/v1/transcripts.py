@@ -27,6 +27,53 @@ def get_meeting_transcript(
     return serialize_transcript(db, meeting_id)
 
 
+@router.get("/{meeting_id}/transcript/preview")
+def preview_meeting_transcript(
+    meeting_id: str,
+    user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> dict:
+    """Run the transcript pipeline now and return the result WITHOUT saving it.
+
+    Offline (no summary). Takes about as long as a regenerate (~1 min for a
+    3-minute meeting); the stored transcript is left untouched.
+    """
+    from pipeline.runner import preview_meeting_transcript as run_preview
+
+    meeting = db.get(Meeting, meeting_id)
+    if meeting is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Meeting not found")
+    try:
+        segs = run_preview(meeting)
+    except RuntimeError as e:  # no recording / file missing / empty audio
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+
+    def line(s) -> str:
+        m, sec = divmod(int(s.start_sec), 60)
+        tag = " [command]" if s.is_command else (" [expunged]" if s.is_expunged else "")
+        return f"[{m}:{sec:02d}] {s.label_name}: {s.text}{tag}"
+
+    return {
+        "meeting_id": meeting.id,
+        "title": meeting.title,
+        "saved": False,
+        "transcript": [line(s) for s in segs],
+        "segments": [
+            {
+                "start": round(s.start_sec, 2),
+                "end": round(s.end_sec, 2),
+                "speaker": s.label_name,
+                "match_status": s.match_status,
+                "match_score": None if s.match_score is None else round(s.match_score, 2),
+                "text": s.text,
+                "is_command": s.is_command,
+                "is_expunged": s.is_expunged,
+            }
+            for s in segs
+        ],
+    }
+
+
 @router.post("/{meeting_id}/transcript/regenerate", status_code=status.HTTP_202_ACCEPTED)
 def regenerate_meeting_transcript(
     meeting_id: str,

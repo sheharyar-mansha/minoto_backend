@@ -8,7 +8,9 @@ from db.session import get_db
 from models.meeting import Meeting
 from models.meeting_transcript import MeetingTranscript
 from models.user import User
-from schemas.transcript import MeetingTranscriptOut
+from schemas.transcript import MeetingTranscriptOut, SpeakerCorrectionIn
+from services.meeting_present import load_meeting_with_contacts
+from services.speaker_correction import apply_speaker_correction
 from services.transcript_jobs import run_generate_meeting_transcript_task
 from services.transcript_present import serialize_transcript
 
@@ -24,6 +26,29 @@ def get_meeting_transcript(
     meeting = db.get(Meeting, meeting_id)
     if meeting is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Meeting not found")
+    return serialize_transcript(db, meeting_id)
+
+
+@router.patch("/{meeting_id}/transcript/segments/{segment_id}", response_model=MeetingTranscriptOut)
+def correct_segment_speaker(
+    meeting_id: str,
+    segment_id: str,
+    body: SpeakerCorrectionIn,
+    user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> MeetingTranscriptOut:
+    """Owner fixes who said a statement (optionally every statement shown under
+    the same speaker). Returns the updated transcript. The AI summary is not
+    regenerated."""
+    meeting = load_meeting_with_contacts(db, meeting_id)
+    if meeting is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Meeting not found")
+    try:
+        apply_speaker_correction(db, meeting, segment_id, body.contact_id, body.apply_to_matching)
+    except LookupError as e:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(e)) from e
+    except ValueError as e:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
     return serialize_transcript(db, meeting_id)
 
 

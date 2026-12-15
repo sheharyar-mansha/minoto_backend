@@ -54,6 +54,7 @@ def serialize_transcript(db: Session, meeting_id: str) -> MeetingTranscriptOut:
         # returned (flagged) so the app can render them blue.
         segments=[
             MeetingTranscriptSegmentOut(
+                id=r.id,
                 start_sec=max(0.0, float(r.start_sec)),
                 end_sec=max(0.0, float(r.end_sec)),
                 text=r.text,

@@ -2,7 +2,12 @@
 
 from datetime import date, datetime
 
-from services.participant_stats import MeetingRow, SegmentRow, aggregate_participant_stats
+from services.participant_stats import (
+    MeetingRow,
+    SegmentRow,
+    VoiceScoreRow,
+    aggregate_participant_stats,
+)
 
 
 def _m(mid, day, secs=600):
@@ -51,3 +56,26 @@ def test_last_meeting_is_most_recent_and_order_by_meetings_joined():
 def test_meeting_without_transcript_gives_no_share():
     out = aggregate_participant_stats([("a", "Ali")], [_m("m1", 1)], [("m1", "a")], [])
     assert out["participants"][0]["speaking_share_pct"] is None
+
+
+def _voice(contact, scores):
+    """scores: list of (meeting_id, avg_score, seconds)."""
+    return [VoiceScoreRow(contact, m, avg * sec, sec) for m, avg, sec in scores]
+
+
+def test_weak_matches_over_enough_speech_suggest_rerecord():
+    vs = _voice("a", [("m1", 0.40, 20), ("m2", 0.42, 20)])
+    p = _by_name(aggregate_participant_stats(CONTACTS, MEETINGS, ATTEND, SEGS, vs))
+    assert p["Ali"]["voice_match_avg"] == 0.41
+    assert p["Ali"]["voice_needs_rerecord"] is True
+
+
+def test_no_rerecord_when_strong_or_too_little_evidence():
+    strong = _voice("a", [("m1", 0.70, 30), ("m2", 0.65, 30)])
+    one_meeting = _voice("a", [("m1", 0.30, 60)])
+    short = _voice("a", [("m1", 0.30, 10), ("m2", 0.30, 10)])
+    for vs in (strong, one_meeting, short):
+        p = _by_name(aggregate_participant_stats(CONTACTS, MEETINGS, ATTEND, SEGS, vs))
+        assert p["Ali"]["voice_needs_rerecord"] is False
+    p = _by_name(aggregate_participant_stats(CONTACTS, MEETINGS, ATTEND, SEGS))
+    assert p["Ali"]["voice_match_avg"] is None

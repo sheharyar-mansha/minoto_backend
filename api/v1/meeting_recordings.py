@@ -1,6 +1,7 @@
 from pathlib import Path
 from typing import Annotated
 
+from fastapi.responses import FileResponse
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -95,3 +96,19 @@ def get_meeting_recording(
     if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="No recording for this meeting")
     return MeetingRecordingOut.model_validate(row)
+
+
+@router.get("/{meeting_id}/recording/audio")
+def download_meeting_recording_audio(
+    meeting_id: str,
+    user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> FileResponse:
+    """The meeting's audio file (owner only) — the app plays a statement's clip from it."""
+    row = _get_recording(db, meeting_id)
+    if row is None or not row.file_path:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="No recording for this meeting")
+    path = UPLOAD_DIR / row.file_path
+    if not path.is_file():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Recording file is missing")
+    return FileResponse(path, media_type=row.mime_type or "audio/mp4", filename=path.name)

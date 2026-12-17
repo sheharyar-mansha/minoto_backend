@@ -17,6 +17,7 @@ import re
 
 from pipeline.conflicts import find_conflict_word_spans
 from pipeline.expunge import find_command_word_spans
+from pipeline.reminders import find_reminder_word_spans
 
 log = logging.getLogger(__name__)
 
@@ -158,7 +159,12 @@ def group_words_into_segments(
     # the command span (if any) it belongs to.
     span_of: list[int | None] = [None] * len(words)
     # Conflict commands ("don't put me in a meeting with X") are kept whole too.
-    spans = find_command_word_spans(words) + find_conflict_word_spans(words)
+    # …and so are "remind us of this on 23rd Dec" commands (with their date).
+    spans = (
+        find_command_word_spans(words)
+        + find_conflict_word_spans(words)
+        + find_reminder_word_spans(words)
+    )
     for sid, (a, b) in enumerate(spans):
         for idx in range(a, b):
             if span_of[idx] is None:

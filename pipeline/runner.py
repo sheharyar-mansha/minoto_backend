@@ -22,7 +22,7 @@ import dataclasses
 import json
 import logging
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlalchemy import delete
 from sqlalchemy.orm import Session
@@ -40,6 +40,7 @@ from pipeline.assemble import (
 )
 from pipeline.conflicts import detect_conflict_commands
 from pipeline.expunge import apply_expunge_commands
+from pipeline.reminders import detect_reminder_commands
 from utils.ids import new_id
 
 log = logging.getLogger(__name__)
@@ -310,8 +311,10 @@ def _run_asr_only(
     apply_expunge_commands(resolved)
     # Unknown speaker: conflict commands are hidden but nothing is recorded.
     actions = detect_conflict_commands(resolved, {})
+    reminders = detect_reminder_commands(resolved, _meeting_start(meeting))
     persisted = _persist_resolved(db, meeting, resolved)
     _store_conflicts(db, meeting, actions, persisted)
+    _store_reminders(db, meeting, reminders, persisted)
 
     tx.merged_text = format_merged_text([p for p in persisted if not p["is_command"]])
     db.commit()
@@ -426,11 +429,35 @@ def _persist_segments(
         cid: [c.spoken_name or "", c.name or ""] for cid, c in contacts_by_id.items()
     }
     actions = detect_conflict_commands(resolved, participants)
+    # 2c. "Remind us of this on 23rd Dec" (the time capsule). Marks is_command too.
+    reminders = detect_reminder_commands(resolved, _meeting_start(meeting))
 
     # 3. Persist rows and return the lightweight list for merged-text/minutes.
     persisted = _persist_resolved(db, meeting, resolved)
     _store_conflicts(db, meeting, actions, persisted)
+    _store_reminders(db, meeting, reminders, persisted)
     return persisted
+
+
+def _meeting_start(meeting: Meeting) -> datetime | None:
+    """When recording began: completion time minus the recorded length (falls back
+    to the scheduled start). Reminder dates/times are worked out from this."""
+    if meeting.conducted_at is not None and meeting.final_elapsed_seconds:
+        return meeting.conducted_at - timedelta(seconds=int(meeting.final_elapsed_seconds))
+    return meeting.scheduled_at
+
+
+def _store_reminders(db: Session, meeting: Meeting, reminders, persisted: list[dict]) -> None:
+    """Save detected time-capsule reminders (non-fatal)."""
+    try:
+        from services.reminders import apply_meeting_reminders
+
+        n = apply_meeting_reminders(db, meeting.id, reminders, persisted)
+        if n:
+            log.info("Stored %d time-capsule reminder(s) for meeting=%s.", n, meeting.id)
+    except Exception:
+        db.rollback()
+        log.exception("Storing reminders failed for meeting=%s (non-fatal).", meeting.id)
 
 
 def _store_conflicts(db: Session, meeting: Meeting, actions, persisted: list[dict]) -> None:

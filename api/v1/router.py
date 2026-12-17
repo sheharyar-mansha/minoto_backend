@@ -8,6 +8,7 @@ from api.v1 import (
     meetings,
     member_portal,
     members,
+    reminders,
     stats,
     transcripts,
     users,
@@ -26,3 +27,4 @@ api_router.include_router(transcripts.router)
 api_router.include_router(stats.router)
 api_router.include_router(insights.router)
 api_router.include_router(conflicts.router)
+api_router.include_router(reminders.router)

@@ -20,6 +20,10 @@ class ParticipantStatsItemOut(BaseModel):
     # Share of all speech in the meetings they joined; None if no transcripts yet.
     speaking_share_pct: float | None
     last_meeting: ParticipantLastMeetingOut | None
+    # Duration-weighted voice-match score since their current voice sample; None = no data.
+    voice_match_avg: float | None = None
+    # Matches have been weak over enough speech: suggest re-recording the voice sample.
+    voice_needs_rerecord: bool = False
 
 
 class ParticipantStatsOut(BaseModel):

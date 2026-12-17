@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import re
 
+from pipeline.conflicts import find_conflict_word_spans
 from pipeline.expunge import find_command_word_spans
 
 log = logging.getLogger(__name__)
@@ -156,9 +157,12 @@ def group_words_into_segments(
     # sentence boundary falls inside it, or detection breaks. Mark each word with
     # the command span (if any) it belongs to.
     span_of: list[int | None] = [None] * len(words)
-    for sid, (a, b) in enumerate(find_command_word_spans(words)):
+    # Conflict commands ("don't put me in a meeting with X") are kept whole too.
+    spans = find_command_word_spans(words) + find_conflict_word_spans(words)
+    for sid, (a, b) in enumerate(spans):
         for idx in range(a, b):
-            span_of[idx] = sid
+            if span_of[idx] is None:
+                span_of[idx] = sid
 
     sustained = _sustained_run_starts(words, speaker_split_min_sec)
 

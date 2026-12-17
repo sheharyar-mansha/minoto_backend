@@ -2,6 +2,7 @@ from fastapi import APIRouter
 
 from api.v1 import (
     auth,
+    insights,
     meeting_recordings,
     meetings,
     member_portal,
@@ -22,3 +23,4 @@ api_router.include_router(meetings.router)
 api_router.include_router(meeting_recordings.router)
 api_router.include_router(transcripts.router)
 api_router.include_router(stats.router)
+api_router.include_router(insights.router)

@@ -38,6 +38,7 @@ from pipeline.assemble import (
     format_merged_text,
     group_words_into_segments,
 )
+from pipeline.conflicts import detect_conflict_commands
 from pipeline.expunge import apply_expunge_commands
 from utils.ids import new_id
 
@@ -307,7 +308,10 @@ def _run_asr_only(
         if seg["text"].strip()
     ]
     apply_expunge_commands(resolved)
+    # Unknown speaker: conflict commands are hidden but nothing is recorded.
+    actions = detect_conflict_commands(resolved, {})
     persisted = _persist_resolved(db, meeting, resolved)
+    _store_conflicts(db, meeting, actions, persisted)
 
     tx.merged_text = format_merged_text([p for p in persisted if not p["is_command"]])
     db.commit()
@@ -416,8 +420,30 @@ def _persist_segments(
     # 2. Detect + apply spoken expunge commands (annotates is_command/is_expunged).
     apply_expunge_commands(resolved)
 
+    # 2b. "Don't put me in a meeting with X" commands (after expunge, so an
+    #     expunged command is ignored). Marks them is_command too.
+    participants = {
+        cid: [c.spoken_name or "", c.name or ""] for cid, c in contacts_by_id.items()
+    }
+    actions = detect_conflict_commands(resolved, participants)
+
     # 3. Persist rows and return the lightweight list for merged-text/minutes.
-    return _persist_resolved(db, meeting, resolved)
+    persisted = _persist_resolved(db, meeting, resolved)
+    _store_conflicts(db, meeting, actions, persisted)
+    return persisted
+
+
+def _store_conflicts(db: Session, meeting: Meeting, actions, persisted: list[dict]) -> None:
+    """Save detected conflict commands (non-fatal: the transcript still completes)."""
+    try:
+        from services.conflicts import apply_meeting_conflicts
+
+        n = apply_meeting_conflicts(db, meeting.id, actions, [p["segment_id"] for p in persisted])
+        if n:
+            log.info("Stored %d member conflict change(s) for meeting=%s.", n, meeting.id)
+    except Exception:
+        db.rollback()
+        log.exception("Storing member conflicts failed for meeting=%s (non-fatal).", meeting.id)
 
 
 def _persist_resolved(db: Session, meeting: Meeting, resolved: list[dict]) -> list[dict]:
@@ -446,6 +472,7 @@ def _persist_resolved(db: Session, meeting: Meeting, resolved: list[dict]) -> li
         db.add(row)
         persisted.append(
             {
+                "segment_id": row.id,
                 "start": seg["start"],
                 "label_name": seg["label_name"],
                 "text": seg["text"],

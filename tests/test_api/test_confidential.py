@@ -70,6 +70,15 @@ def test_right_password_shows_pieces_with_speakers(client):
     ]
 
 
+def test_meeting_list_flags_meetings_with_confidential_parts(client):
+    db = next(iter([app.dependency_overrides[get_db]()]))
+    db.add(Meeting(id="m2", title="Plain", meeting_date=date(2026, 12, 17), start_time="10:00:00",
+                   duration_minutes=30, scheduled_at=datetime(2026, 12, 17, 10), status="completed"))
+    db.commit()
+    rows = {m["id"]: m["has_confidential"] for m in client.get("/api/v1/meetings?scope=all").json()}
+    assert rows == {"m1": True, "m2": False}
+
+
 def _seg(text, start, who, matched=True):
     toks = text.split()
     ws = [{"word": t, "start": start + i * 0.4, "end": start + i * 0.4 + 0.35} for i, t in enumerate(toks)]

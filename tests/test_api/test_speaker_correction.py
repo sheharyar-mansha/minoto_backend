@@ -13,9 +13,9 @@ SEGS = [
     _seg("1", "jawad", "Jawad"),
     _seg("2", "shery", "Sherry"),
     _seg("3", "jawad", "Jawad"),
-    _seg("4", None, "Speaker 2"),
-    _seg("5", None, "Speaker 2"),
-    _seg("6", None, "Unknown speaker"),
+    _seg("4", None, "OutSider 2"),
+    _seg("5", None, "OutSider 2"),
+    _seg("6", None, "OutSider"),
     _seg("7", "jawad", "Jawad", cmd=True),  # "expunge…" command, never relabelled
 ]
 

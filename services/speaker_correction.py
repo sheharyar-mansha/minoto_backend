@@ -17,9 +17,11 @@ from sqlalchemy.orm import Session
 
 from models.meeting_transcript import MeetingTranscript
 from models.meeting_transcript_segment import MeetingTranscriptSegment
+from pipeline import OUTSIDER_LABEL
 from pipeline.assemble import format_merged_text
 
-UNKNOWN_LABEL = "Unknown speaker"
+# A statement nobody in the meeting said (no enrolled voice match).
+UNKNOWN_LABEL = OUTSIDER_LABEL
 
 
 class _Seg(Protocol):
@@ -32,7 +34,7 @@ class _Seg(Protocol):
 def segments_to_relabel(segments: list[_Seg], target: _Seg, apply_to_matching: bool) -> list[_Seg]:
     """The target statement, or — with ``apply_to_matching`` — every statement
     currently shown under the same speaker (same contact, or for unidentified
-    speakers the same label, e.g. all "Speaker 2" lines)."""
+    speakers the same label, e.g. all "OutSider 2" lines)."""
     if not apply_to_matching:
         return [target]
 

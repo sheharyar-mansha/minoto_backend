@@ -79,7 +79,7 @@ def participant_stats(
         SegmentRow(m, c, float(sec or 0))
         for m, c, sec in db.execute(
             select(seg.meeting_id, seg.matched_contact_id, func.sum(seg.end_sec - seg.start_sec))
-            .where(seg.meeting_id.in_(completed), seg.is_command.is_(False))
+            .where(seg.meeting_id.in_(completed), seg.is_command.is_(False), seg.is_chatter.is_(False))
             .group_by(seg.meeting_id, seg.matched_contact_id)
         ).all()
     ]
@@ -96,6 +96,7 @@ def participant_stats(
             .where(
                 seg.meeting_id.in_(completed),
                 seg.is_command.is_(False),
+                seg.is_chatter.is_(False),
                 seg.match_score.isnot(None),
                 seg.name_source != "manual",
                 (Contact.voice_recorded_at.is_(None))

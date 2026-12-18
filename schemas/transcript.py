@@ -16,6 +16,7 @@ class MeetingTranscriptSegmentOut(BaseModel):
     match_score: float | None = None
     is_overlap: bool = False
     is_expunged: bool = False  # redacted by a spoken command — app renders it blue
+    is_chatter: bool = False  # tea/coffee side talk — app hides it or highlights it
 
 
 class MeetingMinutesOut(BaseModel):

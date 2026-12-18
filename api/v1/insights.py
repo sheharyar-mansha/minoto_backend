@@ -46,6 +46,7 @@ def get_recurring_topics(
                 seg.meeting_id.in_([m.id for m in meetings]),
                 seg.is_command.is_(False),
                 seg.is_expunged.is_(False),
+                seg.is_chatter.is_(False),
             )
             .order_by(seg.meeting_id, seg.start_sec)
         ).all()
@@ -85,6 +86,7 @@ def get_person_statements(
         .where(
             seg.matched_contact_id == contact_id,
             seg.is_command.is_(False),
+            seg.is_chatter.is_(False),
             Meeting.status == "completed",
         )
         .order_by(Meeting.meeting_date.desc(), seg.meeting_id, seg.start_sec)

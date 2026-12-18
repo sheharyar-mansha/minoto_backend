@@ -37,7 +37,7 @@ class MeetingTranscriptOut(BaseModel):
 
 
 class SpeakerCorrectionIn(BaseModel):
-    # A participant of the meeting, or null to mark the statement "Unknown speaker".
+    # A participant of the meeting, or null to mark the statement "OutSider".
     contact_id: str | None = None
     # Also relabel every other statement currently shown under the same speaker.
     apply_to_matching: bool = False

@@ -10,7 +10,7 @@ Design: pyannote-first closed-set speaker IDENTIFICATION. Because every member i
 enrolled, each diarized cluster is matched 1:1 to a contact (see ``pipeline.match``).
 
 Graceful degradation: if diarization is unavailable (no HF token / model access),
-we fall back to an ASR-only transcript with a single ``Speaker 1`` label rather
+we fall back to an ASR-only transcript with a single ``OutSider 1`` label rather
 than failing. Minutes generation is always non-fatal (skipped without a Gemini
 key). Any hard error marks the transcript ``failed`` with a message, never crashes
 the worker thread.
@@ -31,7 +31,7 @@ from config.settings import UPLOAD_DIR, settings
 from models.meeting import Meeting
 from models.meeting_transcript import MeetingTranscript
 from models.meeting_transcript_segment import MeetingTranscriptSegment
-from pipeline import PIPELINE_VERSION
+from pipeline import OUTSIDER_LABEL, PIPELINE_VERSION
 from pipeline.assemble import (
     assign_words_to_turns,
     flatten_words,
@@ -78,13 +78,13 @@ def _mark_overlaps(turns: list[dict]) -> list[dict]:
 
 
 def _speaker_label_map(labels: list[str]) -> dict[str, str]:
-    """Stable 'Speaker N' names in order of first appearance."""
+    """Stable 'OutSider N' names (people with no enrolled voice match), in order of first appearance."""
     mapping: dict[str, str] = {}
     n = 0
     for lab in labels:
         if lab not in mapping:
             n += 1
-            mapping[lab] = f"Speaker {n}"
+            mapping[lab] = f"{OUTSIDER_LABEL} {n}"
     return mapping
 
 
@@ -276,7 +276,7 @@ def _run_asr_only(
     audio,
     initial_prompt: str | None,
 ) -> None:
-    """Fallback path when diarization is unavailable: transcribe, label Speaker 1."""
+    """Fallback path when diarization is unavailable: transcribe, label OutSider 1."""
     _set_stage(db, tx, "transcribing")
     from pipeline.transcribe import transcribe_file
 
@@ -293,7 +293,7 @@ def _run_asr_only(
             "speaker_label": None,
             "names": [],
             "text": seg["text"].strip(),
-            "label_name": "Speaker 1",
+            "label_name": f"{OUTSIDER_LABEL} 1",
             "name_source": "fallback",
             "match_status": "unknown",
             "contact_id": None,
@@ -394,7 +394,7 @@ def _persist_segments(
             match_status = "matched"
             names = [contact.spoken_name or "", contact.name or ""]
         else:
-            label_name = label_fallback.get(label, "Speaker 1")
+            label_name = label_fallback.get(label, f"{OUTSIDER_LABEL} 1")
             name_source = "fallback"
             match_status = "unknown"
             contact_id = None

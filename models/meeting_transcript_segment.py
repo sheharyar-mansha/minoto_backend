@@ -42,6 +42,9 @@ class MeetingTranscriptSegment(Base):
     #                 excluded from the AI minutes.
     is_command: Mapped[bool] = mapped_column(Boolean, default=False)
     is_expunged: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Tea/coffee side talk (see pipeline.refreshments): kept, but out of the merged
+    # text, the minutes and the stats; the app hides it or shows it highlighted.
+    is_chatter: Mapped[bool] = mapped_column(Boolean, default=False)
 
     start_sec: Mapped[float] = mapped_column(Float, default=0)
     end_sec: Mapped[float] = mapped_column(Float, default=0)

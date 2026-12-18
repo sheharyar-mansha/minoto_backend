@@ -51,7 +51,8 @@ def serialize_transcript(db: Session, meeting_id: str) -> MeetingTranscriptOut:
         error_message=t.error_message,
         minutes=_parse_minutes(t.minutes_json),
         # Command utterances ("expunge …") are hidden; expunged statements are
-        # returned (flagged) so the app can render them blue.
+        # returned (flagged) so the app can render them blue, and tea/coffee side
+        # talk (flagged) so the app can hide it or highlight it.
         segments=[
             MeetingTranscriptSegmentOut(
                 id=r.id,
@@ -66,6 +67,7 @@ def serialize_transcript(db: Session, meeting_id: str) -> MeetingTranscriptOut:
                 match_score=r.match_score,
                 is_overlap=bool(r.is_overlap),
                 is_expunged=bool(r.is_expunged),
+                is_chatter=bool(r.is_chatter),
             )
             for r in rows
             if not r.is_command

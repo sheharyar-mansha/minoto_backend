@@ -89,7 +89,7 @@ def apply_speaker_correction(
 
     tx = db.get(MeetingTranscript, meeting.id)
     if tx is not None:
-        ordered = sorted((s for s in segs if not s.is_command), key=lambda s: (s.start_sec, s.end_sec))
+        ordered = sorted((s for s in segs if not s.is_command and not s.is_chatter), key=lambda s: (s.start_sec, s.end_sec))
         tx.merged_text = format_merged_text(
             [{"start": s.start_sec, "label_name": s.label_name, "text": s.text} for s in ordered]
         )

@@ -1,72 +1,62 @@
-"""Keep tea/coffee interruptions out of the transcript.
+"""Tag tea/coffee interruptions as side talk ("chatter").
 
 Mid-meeting, someone who is not part of the meeting (an OutSider: a voice that
 matches no enrolled member) walks in and asks "Would you like tea or coffee?".
-That is not meeting content, so it never reaches the transcript, the merged
-text or the minutes:
+That is not meeting content. It is kept but tagged ``is_chatter``: never in the
+merged text, the minutes or the stats, and the app hides it or shows it
+highlighted (its own feature flags):
 
     "Excuse me Sir, there is a guest who wants to meet you."
-        -> kept as is (a real message for the meeting)
+        -> meeting talk, as is
     "Excuse me Sir, would you like to have tea or coffee?"
-        -> the whole statement is dropped
+        -> the whole statement is side talk
     "Excuse me Sir, there is a guest who wants to meet you. Also I wanted to
      ask if you would like to have a cup of tea or coffee."
-        -> only the first sentence is kept
+        -> split in two: the guest message (meeting talk) + the offer (side talk)
 
 Rules (offline, no AI):
   * Only OutSider statements are checked; members' own talk is never touched.
   * Each statement is split into sentences (and "…, and/also …" clauses). A
-    sentence that offers or serves a drink/snack is removed.
-  * If what is left is only politeness ("Excuse me, sir."), the statement goes.
-  * A short answer right after a removed offer ("Yes please, two teas",
-    "No thanks") is removed too, from anyone, so the transcript doesn't answer
-    a question that isn't there.
+    sentence that offers or serves a drink/snack is side talk.
+  * Politeness left on its own ("Excuse me, sir.") is side talk too.
+  * A short answer right after an offer ("Yes please, two teas", "No thanks"),
+    from anyone, is side talk too.
 
-Switch: ``settings.DROP_REFRESHMENT_CHATTER``.
+Switch: ``settings.MARK_REFRESHMENT_CHATTER``. Word lists: config/refreshment_words.py.
 """
 
 from __future__ import annotations
 
 import re
 
-__all__ = ["drop_refreshment_chatter", "is_refreshment_offer"]
+from config import refreshment_words as words
+
+__all__ = ["mark_refreshment_chatter", "is_refreshment_offer"]
+
+# The words live in config/refreshment_words.py (plain lists, easy to edit).
+
+
+def _phrase(text: str) -> str:
+    """One listed word/phrase as a pattern: spaces are flexible ("doodh pati" = "doodhpati")."""
+    return r"\s*".join(re.escape(part) for part in text.lower().split())
+
+
+def _build(phrases: list[str], *, plurals: bool) -> re.Pattern:
+    suffix = r"(?:s|es)?" if plurals else ""
+    # Longest first, so "green tea" is tried before "tea".
+    body = "|".join(_phrase(p) + suffix for p in sorted(set(phrases), key=len, reverse=True) if p.strip())
+    return re.compile(r"\b(?:" + body + r")\b", re.IGNORECASE)
+
 
 # Drinks and snacks someone brings into a meeting (English + Roman Urdu).
-_REFRESHMENT = re.compile(
-    r"\b(?:teas?|coffees?|chai|chae|chaye|chay|cha|kehwa|kahwa|qehwa|doodh\s*pati|"
-    r"cappuccinos?|lattes?|espressos?|green\s+tea|water|paani|pani|juices?|"
-    r"cold\s*drinks?|soft\s*drinks?|sodas?|cokes?|pepsi|sprite|lassi|milk|sugar|cream|cups?|mugs?|kettle|"
-    r"biscuits?|cookies?|snacks?|samosas?|sandwich(?:es)?|refreshments?|"
-    r"something\s+to\s+(?:drink|eat)|anything\s+to\s+(?:drink|eat)|kuch\s+(?:piyen|pienge|lenge|khayen))\b",
-    re.IGNORECASE,
-)
-
+_REFRESHMENT = _build(words.DRINKS_AND_SNACKS, plurals=True)
 # Offering / serving it.
-_OFFER = re.compile(
-    r"\b(?:would\s+(?:you|anyone|anybody)|do\s+you\s+(?:want|need|like)|does\s+(?:anyone|anybody)|"
-    r"(?:can|could|shall|should|may)\s+i\s+(?:get|bring|offer|make|serve)|"
-    r"i(?:'ll|\s+will)\s+(?:get|bring|make)|anyone\s+(?:want|for)|anybody\s+(?:want|for)|"
-    r"wanted\s+to\s+ask|is\s+ready|are\s+ready|here\s+is|here's|here\s+are|your\s+(?:tea|coffee|chai)|"
-    r"for\s+you|lenge|lein\s*ge|loge|piyenge|pienge|piyen|laun|laaun|le\s+aaun|le\s+aun|lao|chahiye)\b",
-    re.IGNORECASE,
-)
-
+_OFFER = _build(words.OFFER_PHRASES, plurals=False)
 # Only politeness, nothing else ("Excuse me, sir.").
-_FILLER_WORDS = {
-    "excuse", "me", "sir", "madam", "maam", "ma'am", "sorry", "to", "interrupt",
-    "hello", "hi", "salam", "salaam", "assalam", "assalamu", "o", "alaikum", "alaykum",
-    "aoa", "ji", "jee", "please", "um", "uh", "so", "and", "also", "everyone", "all",
-}
-
+_FILLER_WORDS = {w.lower() for w in words.POLITENESS_WORDS}
 # A short answer to the offer ("Yes please", "No thanks", "Two for me").
-_REPLY_WORDS = {
-    "yes", "yeah", "yep", "sure", "ok", "okay", "no", "nope", "not", "now", "thanks",
-    "thank", "you", "please", "later", "maybe", "one", "two", "three", "for", "me",
-    "us", "too", "same", "both", "fine", "good", "great", "just", "with", "without",
-    "sugar", "black", "han", "haan", "haa", "ji", "jee", "nahi", "nahin", "shukriya",
-    "bas", "theek", "hai", "le", "aao", "aaen", "sir", "a", "an", "the", "cup", "of",
-    "cups", "i'm", "im", "i", "am", "we're", "we", "are", "would", "like", "love",
-}
+_REPLY_WORDS = {w.lower() for w in words.ANSWER_WORDS}
+
 _REPLY_MAX_WORDS = 10
 _REPLY_WINDOW_SEC = 20.0
 _REPLY_MAX_STATEMENTS = 3
@@ -157,31 +147,31 @@ def _close_sentence(words: list[dict]) -> list[dict]:
     return words[:-1] + [last]
 
 
-def _apply(seg: dict, kept_parts: list[list[dict]], had_words: bool) -> dict | None:
-    kept = [w for part in kept_parts for w in part]
-    if not kept or _is_only_filler(_text(kept)):
-        return None
-    kept = _close_sentence(kept)
+def _piece(seg: dict, parts: list[list[dict]], had_words: bool, chatter: bool) -> dict:
+    words = [w for part in parts for w in part]
+    if not chatter:
+        words = _close_sentence(words)  # "…waiting for you," -> "…waiting for you."
     out = dict(seg)
-    out["text"] = _text(kept)
-    out["start"] = kept[0]["start"]
-    out["end"] = kept[-1]["end"]
-    out["words"] = kept if had_words else seg.get("words") or []
-    if not had_words:
-        out["start"], out["end"] = seg["start"], seg["end"]
+    out["text"] = _text(words)
+    out["start"] = words[0]["start"]
+    out["end"] = words[-1]["end"]
+    out["words"] = words if had_words else []
+    out["is_chatter"] = chatter
     return out
 
 
-def drop_refreshment_chatter(segments: list[dict]) -> tuple[list[dict], int]:
-    """Remove tea/coffee offers by OutSiders (and the quick answers to them).
+def mark_refreshment_chatter(segments: list[dict]) -> tuple[list[dict], int]:
+    """Tag tea/coffee offers by OutSiders (and the quick answers to them) as side talk.
 
     ``segments`` are resolved statements in time order (``match_status`` is
-    "unknown" for an OutSider). Returns the statements to keep, trimmed where
-    only part of a statement was an offer, and how many sentences were removed.
+    "unknown" for an OutSider). Returns a new list where every statement has
+    ``is_chatter``; a statement that is only partly side talk is split into
+    pieces (in order, each with its own words and timing). Also returns how
+    many sentences were tagged.
     """
-    kept: list[dict] = []
-    removed = 0
-    reply_until: float | None = None  # answers to an offer are dropped until this time
+    out: list[dict] = []
+    tagged = 0
+    reply_until: float | None = None  # answers to an offer are tagged until this time
     replies_left = 0
 
     for seg in segments:
@@ -189,53 +179,69 @@ def drop_refreshment_chatter(segments: list[dict]) -> tuple[list[dict], int]:
         catch_reply = reply_until is not None and replies_left > 0 and float(seg["start"]) <= reply_until
         if not outsider and not catch_reply:
             reply_until = None
-            kept.append(seg)
+            out.append({**seg, "is_chatter": False})
             continue
 
         had_words = bool(seg.get("words"))
         parts = _split(_word_list(seg))
-        keep_parts: list[list[dict]] = []
-        dropped_offer = False
+        flags: list[bool] = []  # True = side talk, one per part
+        found_offer = False
         answering = catch_reply
         for part in parts:
             sentence = _text(part)
             if outsider and is_refreshment_offer(sentence):
-                dropped_offer = True
+                found_offer = True
                 # "Sorry to interrupt." just before the offer goes with it.
-                while keep_parts and _is_only_filler(_text(keep_parts[-1])):
-                    keep_parts.pop()
-                    removed += 1
+                i = len(flags) - 1
+                while i >= 0 and not flags[i] and _is_only_filler(_text(parts[i])):
+                    flags[i] = True
+                    i -= 1
                 answering = True  # "Yes, please." right after it is an answer
-                removed += 1
+                flags.append(True)
                 continue
             if answering and _is_reply(sentence):
-                removed += 1
+                flags.append(True)
                 continue
             answering = False
-            keep_parts.append(part)
+            flags.append(False)
+
+        # Only politeness left ("Excuse me, sir.")? Then all of it is side talk.
+        if any(flags):
+            rest = [w for part, f in zip(parts, flags) if not f for w in part]
+            if rest and _is_only_filler(_text(rest)):
+                flags = [True] * len(parts)
+        tagged += sum(flags)
 
         if catch_reply:
             replies_left -= 1
-        if dropped_offer:
+        if found_offer:
             # "Excuse me, sir." said as its own line just before the offer goes too.
+            prev = out[-1] if out else None
             if (
-                kept
-                and kept[-1].get("match_status") != "matched"
-                and kept[-1].get("speaker_label") == seg.get("speaker_label")
-                and float(seg["start"]) - float(kept[-1]["end"]) <= _FILLER_GAP_SEC
-                and _is_only_filler(kept[-1]["text"])
+                prev is not None
+                and not prev["is_chatter"]
+                and prev.get("match_status") != "matched"
+                and prev.get("speaker_label") == seg.get("speaker_label")
+                and float(seg["start"]) - float(prev["end"]) <= _FILLER_GAP_SEC
+                and _is_only_filler(prev["text"])
             ):
-                kept.pop()
-                removed += 1
+                prev["is_chatter"] = True
+                tagged += 1
             reply_until = float(seg["end"]) + _REPLY_WINDOW_SEC
             replies_left = _REPLY_MAX_STATEMENTS
-        elif keep_parts and not outsider:
+        elif not all(flags) and not outsider:
             reply_until = None  # real talk resumed: stop treating lines as answers
 
-        if len(keep_parts) == len(parts):
-            kept.append(seg)
+        if not any(flags) or all(flags):
+            out.append({**seg, "is_chatter": bool(flags) and all(flags)})
             continue
-        trimmed = _apply(seg, keep_parts, had_words)
-        if trimmed is not None:
-            kept.append(trimmed)
-    return kept, removed
+        # Mixed: split into runs of side talk / meeting talk.
+        run: list[list[dict]] = [parts[0]]
+        for part, flag, prev_flag in zip(parts[1:], flags[1:], flags):
+            if flag == prev_flag:
+                run.append(part)
+                continue
+            out.append(_piece(seg, run, had_words, prev_flag))
+            run = [part]
+        out.append(_piece(seg, run, had_words, flags[-1]))
+    return out, tagged

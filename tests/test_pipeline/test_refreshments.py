@@ -1,8 +1,14 @@
-"""Tea/coffee interruptions by OutSiders are left out of the transcript."""
+"""Tea/coffee interruptions by OutSiders are tagged as side talk (is_chatter)."""
 
 import pytest
 
-from pipeline.refreshments import drop_refreshment_chatter, is_refreshment_offer
+from pipeline.refreshments import is_refreshment_offer, mark_refreshment_chatter
+
+
+def drop_refreshment_chatter(segs):
+    """What the transcript shows with side talk hidden, and how many sentences were tagged."""
+    marked, tagged = mark_refreshment_chatter(segs)
+    return [s for s in marked if not s["is_chatter"]], tagged
 
 
 def seg(text, start, *, who="outsider", words=True):
@@ -135,4 +141,62 @@ def test_answers_inside_the_same_statement_go_with_the_offer():
         0,
     )
     kept, _ = drop_refreshment_chatter([s])
-    assert texts(kept) == ["I'll only refresh the task list. Okay, where were we?"]
+    # Meeting talk either side of the tea break becomes two lines (side talk between).
+    assert texts(kept) == ["I'll only refresh the task list.", "Okay, where were we?"]
+
+
+@pytest.mark.parametrize(
+    "sentence, expected",
+    [
+        ("Would you like some samosas?", True),  # plural from the plain list
+        ("Shall I bring two sandwiches?", True),  # "es" plural
+        ("Sir, doodhpati lenge?", True),  # phrase without its space
+        ("The team is ready for the demo on Friday at the main office.", False),  # "tea" ≠ "team"
+    ],
+)
+def test_plain_word_list_matching(sentence, expected):
+    assert is_refreshment_offer(sentence) is expected
+
+
+
+# --- tagging (side talk is kept, flagged, and split out of mixed statements) ------
+
+def test_case3_is_split_into_meeting_talk_and_side_talk():
+    s = seg(
+        "Excuse me Sir, there is a guest who wants to meet you. "
+        "Also i wanted to ask if you would like to have a cup of tea or coffee.",
+        10,
+    )
+    marked, _ = mark_refreshment_chatter([s])
+    assert [(m["text"], m["is_chatter"]) for m in marked] == [
+        ("Excuse me Sir, there is a guest who wants to meet you.", False),
+        ("Also i wanted to ask if you would like to have a cup of tea or coffee.", True),
+    ]
+    # Each piece has its own words and timing, back to back.
+    assert marked[0]["end"] <= marked[1]["start"]
+    assert marked[1]["end"] == s["end"]
+    assert len(marked[0]["words"]) + len(marked[1]["words"]) == len(s["words"])
+
+
+def test_whole_offer_is_one_tagged_line_and_nothing_is_lost():
+    segs = [
+        seg("Let's look at the budget.", 0, who="ahmed"),
+        seg("Sir, chai lenge?", 3),
+        seg("Yes please.", 5, who="ahmed"),
+        seg("So the budget is twelve lakh.", 8, who="ahmed"),
+    ]
+    marked, tagged = mark_refreshment_chatter(segs)
+    assert [m["text"] for m in marked] == [x["text"] for x in segs]
+    assert [m["is_chatter"] for m in marked] == [False, True, True, False]
+    assert tagged == 2
+
+
+def test_excuse_me_line_before_the_offer_is_tagged():
+    marked, _ = mark_refreshment_chatter([seg("Excuse me, sir.", 0), seg("Would you like tea or coffee?", 2)])
+    assert [m["is_chatter"] for m in marked] == [True, True]
+
+
+def test_every_statement_gets_the_flag():
+    marked, tagged = mark_refreshment_chatter([seg("Hello team.", 0, who="ahmed")])
+    assert marked[0]["is_chatter"] is False
+    assert tagged == 0

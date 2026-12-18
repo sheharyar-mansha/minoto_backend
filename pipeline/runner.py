@@ -40,7 +40,7 @@ from pipeline.assemble import (
 )
 from pipeline.conflicts import detect_conflict_commands
 from pipeline.expunge import apply_expunge_commands
-from pipeline.refreshments import drop_refreshment_chatter
+from pipeline.refreshments import mark_refreshment_chatter
 from pipeline.reminders import detect_reminder_commands
 from utils.ids import new_id
 
@@ -256,8 +256,9 @@ def _run_pipeline(db: Session, meeting: Meeting, tx: MeetingTranscript) -> None:
     )
 
     # Command utterances ("expunge …") are control, not content — keep them out of
-    # the plain-text record. Expunged statements stay (the app shows them blue).
-    tx.merged_text = format_merged_text([p for p in persisted if not p["is_command"]])
+    # the plain-text record, like tea/coffee side talk. Expunged statements stay
+    # (the app shows them blue).
+    tx.merged_text = format_merged_text(_plain_text_lines(persisted))
     db.commit()
 
     # --- Minutes ------------------------------------------------------------
@@ -309,16 +310,17 @@ def _run_asr_only(
         for seg in grouped
         if seg["text"].strip()
     ]
-    resolved = _drop_chatter(meeting, resolved)
-    apply_expunge_commands(resolved)
+    resolved = _mark_chatter(meeting, resolved)
+    content = _meeting_talk(resolved)
+    apply_expunge_commands(content)
     # Unknown speaker: conflict commands are hidden but nothing is recorded.
-    actions = detect_conflict_commands(resolved, {})
-    reminders = detect_reminder_commands(resolved, _meeting_start(meeting))
+    actions = detect_conflict_commands(content, {})
+    reminders = detect_reminder_commands(content, _meeting_start(meeting))
     persisted = _persist_resolved(db, meeting, resolved)
-    _store_conflicts(db, meeting, actions, persisted)
-    _store_reminders(db, meeting, reminders, persisted)
+    _store_conflicts(db, meeting, actions, _meeting_talk(persisted))
+    _store_reminders(db, meeting, reminders, _meeting_talk(persisted))
 
-    tx.merged_text = format_merged_text([p for p in persisted if not p["is_command"]])
+    tx.merged_text = format_merged_text(_plain_text_lines(persisted))
     db.commit()
 
     _generate_minutes(db, meeting, tx, persisted)
@@ -422,36 +424,49 @@ def _persist_segments(
             }
         )
 
-    # 1b. Tea/coffee interruptions by OutSiders never reach the transcript.
-    resolved = _drop_chatter(meeting, resolved)
+    # 1b. Tea/coffee interruptions by OutSiders are tagged as side talk (is_chatter).
+    #     Commands below only look at meeting talk; positions in `content` line up
+    #     with the meeting-talk rows of `persisted`.
+    resolved = _mark_chatter(meeting, resolved)
+    content = _meeting_talk(resolved)
 
     # 2. Detect + apply spoken expunge commands (annotates is_command/is_expunged).
-    apply_expunge_commands(resolved)
+    apply_expunge_commands(content)
 
     # 2b. "Don't put me in a meeting with X" commands (after expunge, so an
     #     expunged command is ignored). Marks them is_command too.
     participants = {
         cid: [c.spoken_name or "", c.name or ""] for cid, c in contacts_by_id.items()
     }
-    actions = detect_conflict_commands(resolved, participants)
+    actions = detect_conflict_commands(content, participants)
     # 2c. "Remind us of this on 23rd Dec" (the time capsule). Marks is_command too.
-    reminders = detect_reminder_commands(resolved, _meeting_start(meeting))
+    reminders = detect_reminder_commands(content, _meeting_start(meeting))
 
     # 3. Persist rows and return the lightweight list for merged-text/minutes.
     persisted = _persist_resolved(db, meeting, resolved)
-    _store_conflicts(db, meeting, actions, persisted)
-    _store_reminders(db, meeting, reminders, persisted)
+    _store_conflicts(db, meeting, actions, _meeting_talk(persisted))
+    _store_reminders(db, meeting, reminders, _meeting_talk(persisted))
     return persisted
 
 
-def _drop_chatter(meeting: Meeting, resolved: list[dict]) -> list[dict]:
-    """Remove tea/coffee offers (``settings.DROP_REFRESHMENT_CHATTER``)."""
-    if not settings.DROP_REFRESHMENT_CHATTER:
+def _mark_chatter(meeting: Meeting, resolved: list[dict]) -> list[dict]:
+    """Tag tea/coffee side talk ``is_chatter`` (``settings.MARK_REFRESHMENT_CHATTER``)."""
+    if not settings.MARK_REFRESHMENT_CHATTER:
         return resolved
-    kept, removed = drop_refreshment_chatter(resolved)
-    if removed:
-        log.info("Left %d tea/coffee sentence(s) out of meeting=%s.", removed, meeting.id)
-    return kept
+    marked, tagged = mark_refreshment_chatter(resolved)
+    if tagged:
+        log.info("Tagged %d tea/coffee sentence(s) as side talk in meeting=%s.", tagged, meeting.id)
+    return marked
+
+
+def _meeting_talk(items: list[dict]) -> list[dict]:
+    """Everything except tea/coffee side talk."""
+    return [s for s in items if not s.get("is_chatter")]
+
+
+def _plain_text_lines(persisted: list[dict]) -> list[dict]:
+    """Lines for the merged plain-text record: no commands, no side talk."""
+    return [p for p in persisted if not p["is_command"] and not p.get("is_chatter")]
 
 
 def _meeting_start(meeting: Meeting) -> datetime | None:
@@ -505,6 +520,7 @@ def _persist_resolved(db: Session, meeting: Meeting, resolved: list[dict]) -> li
             is_overlap=bool(seg.get("is_overlap")),
             is_command=bool(seg.get("is_command")),
             is_expunged=bool(seg.get("is_expunged")),
+            is_chatter=bool(seg.get("is_chatter")),
             start_sec=seg["start"],
             end_sec=seg["end"],
             text=seg["text"],
@@ -520,6 +536,7 @@ def _persist_resolved(db: Session, meeting: Meeting, resolved: list[dict]) -> li
                 "text": seg["text"],
                 "is_command": bool(seg.get("is_command")),
                 "is_expunged": bool(seg.get("is_expunged")),
+                "is_chatter": bool(seg.get("is_chatter")),
             }
         )
     db.commit()
@@ -546,7 +563,10 @@ def _generate_minutes(db: Session, meeting: Meeting, tx: MeetingTranscript, pers
     if not settings.GEMINI_API_KEY:
         log.info("GEMINI_API_KEY not set — skipping minutes for meeting=%s.", meeting.id)
         return
-    usable = [p for p in persisted if not p.get("is_command") and not p.get("is_expunged")]
+    usable = [
+        p for p in persisted
+        if not p.get("is_command") and not p.get("is_expunged") and not p.get("is_chatter")
+    ]
     if not usable:
         log.info("All content expunged/command-only for meeting=%s — no minutes.", meeting.id)
         return

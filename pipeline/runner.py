@@ -40,6 +40,7 @@ from pipeline.assemble import (
 )
 from pipeline.conflicts import detect_conflict_commands
 from pipeline.expunge import apply_expunge_commands
+from pipeline.refreshments import drop_refreshment_chatter
 from pipeline.reminders import detect_reminder_commands
 from utils.ids import new_id
 
@@ -308,6 +309,7 @@ def _run_asr_only(
         for seg in grouped
         if seg["text"].strip()
     ]
+    resolved = _drop_chatter(meeting, resolved)
     apply_expunge_commands(resolved)
     # Unknown speaker: conflict commands are hidden but nothing is recorded.
     actions = detect_conflict_commands(resolved, {})
@@ -420,6 +422,9 @@ def _persist_segments(
             }
         )
 
+    # 1b. Tea/coffee interruptions by OutSiders never reach the transcript.
+    resolved = _drop_chatter(meeting, resolved)
+
     # 2. Detect + apply spoken expunge commands (annotates is_command/is_expunged).
     apply_expunge_commands(resolved)
 
@@ -437,6 +442,16 @@ def _persist_segments(
     _store_conflicts(db, meeting, actions, persisted)
     _store_reminders(db, meeting, reminders, persisted)
     return persisted
+
+
+def _drop_chatter(meeting: Meeting, resolved: list[dict]) -> list[dict]:
+    """Remove tea/coffee offers (``settings.DROP_REFRESHMENT_CHATTER``)."""
+    if not settings.DROP_REFRESHMENT_CHATTER:
+        return resolved
+    kept, removed = drop_refreshment_chatter(resolved)
+    if removed:
+        log.info("Left %d tea/coffee sentence(s) out of meeting=%s.", removed, meeting.id)
+    return kept
 
 
 def _meeting_start(meeting: Meeting) -> datetime | None:

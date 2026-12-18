@@ -80,6 +80,10 @@ class Settings(BaseSettings):
     # over-split this causes is absorbed by the matcher (same-voice clusters share
     # a name), so the floor is the safer error.
     DIARIZATION_MIN_SPEAKERS_FROM_PARTICIPANTS: bool = True
+    # Leave tea/coffee interruptions out of the transcript: an OutSider's "Would
+    # you like tea or coffee?" (and quick answers to it) is dropped, while any
+    # real message in the same statement is kept. See pipeline/refreshments.py.
+    DROP_REFRESHMENT_CHATTER: bool = True
 
     GEMINI_API_KEY: str | None = None
     GEMINI_MODEL: str = "gemini-2.5-flash"

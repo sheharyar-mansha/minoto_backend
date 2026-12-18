@@ -59,8 +59,13 @@ _REPLY_WORDS = {w.lower() for w in words.ANSWER_WORDS}
 
 _REPLY_MAX_WORDS = 10
 _REPLY_WINDOW_SEC = 20.0
-_REPLY_MAX_STATEMENTS = 3
+_REPLY_MAX_STATEMENTS = 6
 _FILLER_GAP_SEC = 5.0
+# A sentence naming a drink/snack with no offer phrase still counts as an offer
+# when it is this short ("Sir, your chai.", "Milk, no sugar."). Stricter for
+# members, who may mention "water" or "cups" in real meeting talk.
+_SHORT_WORDS = 12
+_MEMBER_SHORT_WORDS = 5
 
 _SENTENCE_END = re.compile(r"[.!?][\"'”’)\]]*$")
 _WORD = re.compile(r"[a-z']+")
@@ -70,7 +75,7 @@ def _tokens(text: str) -> list[str]:
     return _WORD.findall(text.lower())
 
 
-def is_refreshment_offer(sentence: str, *, short_words: int = 12) -> bool:
+def is_refreshment_offer(sentence: str, *, short_words: int = _SHORT_WORDS) -> bool:
     """A sentence offering/serving a drink or snack ("Would you like tea?", "Sir, your chai")."""
     if not _REFRESHMENT.search(sentence):
         return False
@@ -160,7 +165,9 @@ def _piece(seg: dict, parts: list[list[dict]], had_words: bool, chatter: bool) -
     return out
 
 
-def mark_refreshment_chatter(segments: list[dict]) -> tuple[list[dict], int]:
+def mark_refreshment_chatter(
+    segments: list[dict], *, include_members: bool = False
+) -> tuple[list[dict], int]:
     """Tag tea/coffee offers by OutSiders (and the quick answers to them) as side talk.
 
     ``segments`` are resolved statements in time order (``match_status`` is
@@ -168,6 +175,10 @@ def mark_refreshment_chatter(segments: list[dict]) -> tuple[list[dict], int]:
     ``is_chatter``; a statement that is only partly side talk is split into
     pieces (in order, each with its own words and timing). Also returns how
     many sentences were tagged.
+
+    ``include_members`` (``settings.CHATTER_INCLUDE_MEMBERS``): members' own
+    lines are checked for tea/coffee offers too ("Anyone want tea?"), with a
+    stricter rule than for OutSiders (an offer phrase, or a very short line).
     """
     out: list[dict] = []
     tagged = 0
@@ -176,8 +187,10 @@ def mark_refreshment_chatter(segments: list[dict]) -> tuple[list[dict], int]:
 
     for seg in segments:
         outsider = seg.get("match_status") != "matched"
+        checked = outsider or include_members  # may this line contain an offer?
+        short_words = _SHORT_WORDS if outsider else _MEMBER_SHORT_WORDS
         catch_reply = reply_until is not None and replies_left > 0 and float(seg["start"]) <= reply_until
-        if not outsider and not catch_reply:
+        if not checked and not catch_reply:
             reply_until = None
             out.append({**seg, "is_chatter": False})
             continue
@@ -189,7 +202,7 @@ def mark_refreshment_chatter(segments: list[dict]) -> tuple[list[dict], int]:
         answering = catch_reply
         for part in parts:
             sentence = _text(part)
-            if outsider and is_refreshment_offer(sentence):
+            if checked and is_refreshment_offer(sentence, short_words=short_words):
                 found_offer = True
                 # "Sorry to interrupt." just before the offer goes with it.
                 i = len(flags) - 1
@@ -220,7 +233,7 @@ def mark_refreshment_chatter(segments: list[dict]) -> tuple[list[dict], int]:
             if (
                 prev is not None
                 and not prev["is_chatter"]
-                and prev.get("match_status") != "matched"
+                and (include_members or prev.get("match_status") != "matched")
                 and prev.get("speaker_label") == seg.get("speaker_label")
                 and float(seg["start"]) - float(prev["end"]) <= _FILLER_GAP_SEC
                 and _is_only_filler(prev["text"])
@@ -229,7 +242,7 @@ def mark_refreshment_chatter(segments: list[dict]) -> tuple[list[dict], int]:
                 tagged += 1
             reply_until = float(seg["end"]) + _REPLY_WINDOW_SEC
             replies_left = _REPLY_MAX_STATEMENTS
-        elif not all(flags) and not outsider:
+        elif not all(flags) and (include_members or not outsider):
             reply_until = None  # real talk resumed: stop treating lines as answers
 
         if not any(flags) or all(flags):

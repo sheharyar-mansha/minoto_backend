@@ -453,7 +453,9 @@ def _mark_chatter(meeting: Meeting, resolved: list[dict]) -> list[dict]:
     """Tag tea/coffee side talk ``is_chatter`` (``settings.MARK_REFRESHMENT_CHATTER``)."""
     if not settings.MARK_REFRESHMENT_CHATTER:
         return resolved
-    marked, tagged = mark_refreshment_chatter(resolved)
+    marked, tagged = mark_refreshment_chatter(
+        resolved, include_members=settings.CHATTER_INCLUDE_MEMBERS
+    )
     if tagged:
         log.info("Tagged %d tea/coffee sentence(s) as side talk in meeting=%s.", tagged, meeting.id)
     return marked

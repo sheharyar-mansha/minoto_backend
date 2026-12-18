@@ -200,3 +200,31 @@ def test_every_statement_gets_the_flag():
     marked, tagged = mark_refreshment_chatter([seg("Hello team.", 0, who="ahmed")])
     assert marked[0]["is_chatter"] is False
     assert tagged == 0
+
+
+# --- CHATTER_INCLUDE_MEMBERS: members' own tea offers count too -------------------
+
+def test_member_tea_break_is_tagged_when_members_are_included():
+    segs = [
+        seg("I'll only refresh the task list.", 0, who="harry"),
+        seg("Anyone want tea?", 3, who="harry"),
+        seg("Yes, please.", 5, who="roger"),
+        seg("Milk, no sugar.", 7, who="roger"),
+        seg("There's enough for one cup, I think.", 9, who="ali"),
+        seg("Okay, where were we?", 12, who="bella"),
+    ]
+    marked, _ = mark_refreshment_chatter(segs, include_members=True)
+    assert [m["is_chatter"] for m in marked] == [False, True, True, True, True, False]
+    # Off: members are never checked.
+    marked, tagged = mark_refreshment_chatter(segs, include_members=False)
+    assert tagged == 0
+
+
+def test_members_need_an_offer_phrase_or_a_very_short_line():
+    segs = [
+        seg("The water project budget is approved.", 0, who="sara"),  # 6 words, no offer
+        seg("We need more cups for the expo stand next week.", 5, who="ahmed"),
+        seg("Would anyone like coffee?", 60, who="sara"),
+    ]
+    marked, _ = mark_refreshment_chatter(segs, include_members=True)
+    assert [m["is_chatter"] for m in marked] == [False, False, True]

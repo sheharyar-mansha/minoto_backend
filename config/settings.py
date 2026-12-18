@@ -86,6 +86,10 @@ class Settings(BaseSettings):
     # A real message in the same statement stays meeting talk. See
     # pipeline/refreshments.py. False = nothing is tagged.
     MARK_REFRESHMENT_CHATTER: bool = True
+    # Also check members' own lines for tea/coffee offers ("Anyone want tea?"),
+    # not only OutSiders'. Stricter for members: the line needs an offer phrase or
+    # must be very short. False = only OutSiders' offers are side talk.
+    CHATTER_INCLUDE_MEMBERS: bool = True
 
     GEMINI_API_KEY: str | None = None
     GEMINI_MODEL: str = "gemini-2.5-flash"

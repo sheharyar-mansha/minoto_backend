@@ -38,6 +38,7 @@ from pipeline.assemble import (
     format_merged_text,
     group_words_into_segments,
 )
+from pipeline.confidential import apply_confidential_commands
 from pipeline.conflicts import detect_conflict_commands
 from pipeline.expunge import apply_expunge_commands
 from pipeline.refreshments import mark_refreshment_chatter
@@ -315,7 +316,7 @@ def _run_asr_only(
         for seg in grouped
         if seg["text"].strip()
     ]
-    resolved = _mark_chatter(meeting, resolved)
+    resolved = _mark_confidential_and_chatter(meeting, resolved)
     content = _meeting_talk(resolved)
     apply_expunge_commands(content)
     # Unknown speaker: conflict commands are hidden but nothing is recorded.
@@ -468,10 +469,12 @@ def _persist_segments(
             }
         )
 
-    # 1b. Tea/coffee interruptions by OutSiders are tagged as side talk (is_chatter).
+    # 1b. "Off the record …" confidential parts are tagged is_confidential (shown to
+    #     the owner only, behind their password); tea/coffee side talk is tagged
+    #     is_chatter.
     #     Commands below only look at meeting talk; positions in `content` line up
     #     with the meeting-talk rows of `persisted`.
-    resolved = _mark_chatter(meeting, resolved)
+    resolved = _mark_confidential_and_chatter(meeting, resolved)
     content = _meeting_talk(resolved)
 
     # 2. Detect + apply spoken expunge commands (annotates is_command/is_expunged).
@@ -505,14 +508,48 @@ def _mark_chatter(meeting: Meeting, resolved: list[dict]) -> list[dict]:
     return marked
 
 
+def _mark_confidential_and_chatter(meeting: Meeting, resolved: list[dict]) -> list[dict]:
+    """Confidential commands first (``settings.DETECT_CONFIDENTIAL_COMMANDS``), then
+    tea/coffee side talk on what is not confidential. Order is kept."""
+    if settings.DETECT_CONFIDENTIAL_COMMANDS:
+        resolved, n = apply_confidential_commands(resolved)
+        if n:
+            log.info("Kept %d confidential piece(s) out of the transcript for meeting=%s.", n, meeting.id)
+    else:
+        resolved = [{**s, "is_confidential": False} for s in resolved]
+    for i, s in enumerate(resolved):
+        s["_pos"] = i
+    public = [s for s in resolved if not s["is_confidential"]]
+    marked = _mark_chatter(meeting, public)
+    # Put confidential pieces back where they were (side talk may have split statements).
+    out: list[dict] = []
+    conf = iter(s for s in resolved if s["is_confidential"])
+    nxt = next(conf, None)
+    for s in marked:
+        while nxt is not None and nxt["_pos"] < s["_pos"]:
+            out.append(nxt)
+            nxt = next(conf, None)
+        out.append(s)
+    while nxt is not None:
+        out.append(nxt)
+        nxt = next(conf, None)
+    for s in out:
+        s.pop("_pos", None)
+        s.setdefault("is_chatter", False)
+    return out
+
+
 def _meeting_talk(items: list[dict]) -> list[dict]:
-    """Everything except tea/coffee side talk."""
-    return [s for s in items if not s.get("is_chatter")]
+    """Everything except tea/coffee side talk and confidential parts."""
+    return [s for s in items if not s.get("is_chatter") and not s.get("is_confidential")]
 
 
 def _plain_text_lines(persisted: list[dict]) -> list[dict]:
-    """Lines for the merged plain-text record: no commands, no side talk."""
-    return [p for p in persisted if not p["is_command"] and not p.get("is_chatter")]
+    """Lines for the merged plain-text record: no commands, side talk or confidential parts."""
+    return [
+        p for p in persisted
+        if not p["is_command"] and not p.get("is_chatter") and not p.get("is_confidential")
+    ]
 
 
 def _meeting_start(meeting: Meeting) -> datetime | None:
@@ -571,6 +608,7 @@ def _persist_resolved(db: Session, meeting: Meeting, resolved: list[dict]) -> li
             is_command=bool(seg.get("is_command")),
             is_expunged=bool(seg.get("is_expunged")),
             is_chatter=bool(seg.get("is_chatter")),
+            is_confidential=bool(seg.get("is_confidential")),
             start_sec=seg["start"],
             end_sec=seg["end"],
             text=seg["text"],
@@ -587,6 +625,7 @@ def _persist_resolved(db: Session, meeting: Meeting, resolved: list[dict]) -> li
                 "is_command": bool(seg.get("is_command")),
                 "is_expunged": bool(seg.get("is_expunged")),
                 "is_chatter": bool(seg.get("is_chatter")),
+                "is_confidential": bool(seg.get("is_confidential")),
             }
         )
     db.commit()
@@ -615,7 +654,9 @@ def _generate_minutes(db: Session, meeting: Meeting, tx: MeetingTranscript, pers
         return
     usable = [
         p for p in persisted
+        # Confidential parts are never sent to the AI summary.
         if not p.get("is_command") and not p.get("is_expunged") and not p.get("is_chatter")
+        and not p.get("is_confidential")
     ]
     if not usable:
         log.info("All content expunged/command-only for meeting=%s — no minutes.", meeting.id)

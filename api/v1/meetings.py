@@ -9,6 +9,7 @@ from api.deps import get_current_user, pagination
 from db.session import get_db
 from models.contact import Contact
 from models.meeting import Meeting
+from models.meeting_transcript_segment import MeetingTranscriptSegment
 from models.user import User
 from schemas.meeting import (
     MeetingCompleteRequest,
@@ -89,7 +90,19 @@ def list_meetings(
     )
     stmt = order_meetings(stmt, scope)
     rows = db.scalars(stmt.offset(skip).limit(limit)).all()
-    return [meeting_list_item(m) for m in rows]
+    items = [meeting_list_item(m) for m in rows]
+    if items:
+        seg = MeetingTranscriptSegment
+        secret = set(
+            db.scalars(
+                select(seg.meeting_id)
+                .where(seg.meeting_id.in_([i.id for i in items]), seg.is_confidential.is_(True))
+                .distinct()
+            ).all()
+        )
+        for item in items:
+            item.has_confidential = item.id in secret
+    return items
 
 
 @router.post("", response_model=MeetingDetailOut, status_code=status.HTTP_201_CREATED)

@@ -55,6 +55,7 @@ def preview_meeting_transcript(
         tag = (
             " [command]" if s.is_command
             else " [expunged]" if s.is_expunged
+            else " [confidential]" if s.is_confidential
             else " [side talk]" if s.is_chatter
             else ""
         )
@@ -76,6 +77,7 @@ def preview_meeting_transcript(
                 "is_command": s.is_command,
                 "is_expunged": s.is_expunged,
                 "is_chatter": bool(s.is_chatter),
+                "is_confidential": bool(s.is_confidential),
             }
             for s in segs
         ],

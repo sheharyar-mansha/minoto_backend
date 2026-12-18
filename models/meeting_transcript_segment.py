@@ -45,6 +45,9 @@ class MeetingTranscriptSegment(Base):
     # Tea/coffee side talk (see pipeline.refreshments): kept, but out of the merged
     # text, the minutes and the stats; the app hides it or shows it highlighted.
     is_chatter: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Said "off the record" / marked confidential (see pipeline.confidential): never
+    # in the transcript, merged text, minutes or stats; owner sees it behind a password.
+    is_confidential: Mapped[bool] = mapped_column(Boolean, default=False)
 
     start_sec: Mapped[float] = mapped_column(Float, default=0)
     end_sec: Mapped[float] = mapped_column(Float, default=0)

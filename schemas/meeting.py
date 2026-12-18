@@ -48,6 +48,8 @@ class MeetingListItemOut(BaseModel):
     status: str
     contact_count: int = 0
     contact_preview: list[ContactPreview] = Field(default_factory=list)
+    # Something was said off the record (owner lists only; the content needs the password).
+    has_confidential: bool = False
 
 
 class MeetingDetailOut(BaseModel):

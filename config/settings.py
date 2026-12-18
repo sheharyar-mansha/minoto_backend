@@ -98,6 +98,11 @@ class Settings(BaseSettings):
     # not only OutSiders'. Stricter for members: the line needs an offer phrase or
     # must be very short. False = only OutSiders' offers are side talk.
     CHATTER_INCLUDE_MEMBERS: bool = True
+    # Spoken confidential commands ("off the record" … "back on the record", "mark my
+    # last statement as confidential", "that was confidential"). Confidential parts
+    # are kept out of the transcript, summary and stats, and shown to the owner only
+    # after re-entering their password. False = the words stay in the transcript.
+    DETECT_CONFIDENTIAL_COMMANDS: bool = True
 
     GEMINI_API_KEY: str | None = None
     GEMINI_MODEL: str = "gemini-2.5-flash"

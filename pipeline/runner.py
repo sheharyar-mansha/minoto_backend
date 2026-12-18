@@ -10,7 +10,7 @@ Design: pyannote-first closed-set speaker IDENTIFICATION. Because every member i
 enrolled, each diarized cluster is matched 1:1 to a contact (see ``pipeline.match``).
 
 Graceful degradation: if diarization is unavailable (no HF token / model access),
-we fall back to an ASR-only transcript with a single ``Speaker 1`` label rather
+we fall back to an ASR-only transcript with a single ``OutSider 1`` label rather
 than failing. Minutes generation is always non-fatal (skipped without a Gemini
 key). Any hard error marks the transcript ``failed`` with a message, never crashes
 the worker thread.
@@ -22,7 +22,7 @@ import dataclasses
 import json
 import logging
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlalchemy import delete
 from sqlalchemy.orm import Session
@@ -31,14 +31,17 @@ from config.settings import UPLOAD_DIR, settings
 from models.meeting import Meeting
 from models.meeting_transcript import MeetingTranscript
 from models.meeting_transcript_segment import MeetingTranscriptSegment
-from pipeline import PIPELINE_VERSION
+from pipeline import OUTSIDER_LABEL, PIPELINE_VERSION
 from pipeline.assemble import (
     assign_words_to_turns,
     flatten_words,
     format_merged_text,
     group_words_into_segments,
 )
+from pipeline.conflicts import detect_conflict_commands
 from pipeline.expunge import apply_expunge_commands
+from pipeline.refreshments import mark_refreshment_chatter
+from pipeline.reminders import detect_reminder_commands
 from utils.ids import new_id
 
 log = logging.getLogger(__name__)
@@ -76,13 +79,13 @@ def _mark_overlaps(turns: list[dict]) -> list[dict]:
 
 
 def _speaker_label_map(labels: list[str]) -> dict[str, str]:
-    """Stable 'Speaker N' names in order of first appearance."""
+    """Stable 'OutSider N' names (people with no enrolled voice match), in order of first appearance."""
     mapping: dict[str, str] = {}
     n = 0
     for lab in labels:
         if lab not in mapping:
             n += 1
-            mapping[lab] = f"Speaker {n}"
+            mapping[lab] = f"{OUTSIDER_LABEL} {n}"
     return mapping
 
 
@@ -255,8 +258,9 @@ def _run_pipeline(
     )
 
     # Command utterances ("expunge …") are control, not content — keep them out of
-    # the plain-text record. Expunged statements stay (the app shows them blue).
-    tx.merged_text = format_merged_text([p for p in persisted if not p["is_command"]])
+    # the plain-text record, like tea/coffee side talk. Expunged statements stay
+    # (the app shows them blue).
+    tx.merged_text = format_merged_text(_plain_text_lines(persisted))
     db.commit()
 
     # --- Minutes ------------------------------------------------------------
@@ -279,7 +283,7 @@ def _run_asr_only(
     *,
     minutes: bool = True,
 ) -> None:
-    """Fallback path when diarization is unavailable: transcribe, label Speaker 1."""
+    """Fallback path when diarization is unavailable: transcribe, label OutSider 1."""
     _set_stage(db, tx, "transcribing")
     from pipeline.transcribe import transcribe_file
 
@@ -296,7 +300,7 @@ def _run_asr_only(
             "speaker_label": None,
             "names": [],
             "text": seg["text"].strip(),
-            "label_name": "Speaker 1",
+            "label_name": f"{OUTSIDER_LABEL} 1",
             "name_source": "fallback",
             "match_status": "unknown",
             "contact_id": None,
@@ -311,10 +315,17 @@ def _run_asr_only(
         for seg in grouped
         if seg["text"].strip()
     ]
-    apply_expunge_commands(resolved)
+    resolved = _mark_chatter(meeting, resolved)
+    content = _meeting_talk(resolved)
+    apply_expunge_commands(content)
+    # Unknown speaker: conflict commands are hidden but nothing is recorded.
+    actions = detect_conflict_commands(content, {})
+    reminders = detect_reminder_commands(content, _meeting_start(meeting))
     persisted = _persist_resolved(db, meeting, resolved)
+    _store_conflicts(db, meeting, actions, _meeting_talk(persisted))
+    _store_reminders(db, meeting, reminders, _meeting_talk(persisted))
 
-    tx.merged_text = format_merged_text([p for p in persisted if not p["is_command"]])
+    tx.merged_text = format_merged_text(_plain_text_lines(persisted))
     db.commit()
 
     if minutes:
@@ -340,6 +351,9 @@ class _CaptureSession:
         pass
 
     def execute(self, *a, **k) -> None:
+        pass
+
+    def rollback(self) -> None:
         pass
 
 
@@ -425,10 +439,10 @@ def _persist_segments(
         elif assignment.get("outsider"):
             # Sounds like nobody enrolled, though diarization put it in a member's
             # cluster: its own anonymous speaker, never that member's statement.
-            label_name, name_source, match_status = "Unknown speaker", "fallback", "unknown"
+            label_name, name_source, match_status = OUTSIDER_LABEL, "fallback", "unknown"
             contact_id, label = None, "OUTSIDER"
         else:
-            label_name = label_fallback.get(label, "Speaker 1")
+            label_name = label_fallback.get(label, f"{OUTSIDER_LABEL} 1")
             name_source = "fallback"
             match_status = "unknown"
             contact_id = None
@@ -454,11 +468,87 @@ def _persist_segments(
             }
         )
 
+    # 1b. Tea/coffee interruptions by OutSiders are tagged as side talk (is_chatter).
+    #     Commands below only look at meeting talk; positions in `content` line up
+    #     with the meeting-talk rows of `persisted`.
+    resolved = _mark_chatter(meeting, resolved)
+    content = _meeting_talk(resolved)
+
     # 2. Detect + apply spoken expunge commands (annotates is_command/is_expunged).
-    apply_expunge_commands(resolved)
+    apply_expunge_commands(content)
+
+    # 2b. "Don't put me in a meeting with X" commands (after expunge, so an
+    #     expunged command is ignored). Marks them is_command too.
+    participants = {
+        cid: [c.spoken_name or "", c.name or ""] for cid, c in contacts_by_id.items()
+    }
+    actions = detect_conflict_commands(content, participants)
+    # 2c. "Remind us of this on 23rd Dec" (the time capsule). Marks is_command too.
+    reminders = detect_reminder_commands(content, _meeting_start(meeting))
 
     # 3. Persist rows and return the lightweight list for merged-text/minutes.
-    return _persist_resolved(db, meeting, resolved)
+    persisted = _persist_resolved(db, meeting, resolved)
+    _store_conflicts(db, meeting, actions, _meeting_talk(persisted))
+    _store_reminders(db, meeting, reminders, _meeting_talk(persisted))
+    return persisted
+
+
+def _mark_chatter(meeting: Meeting, resolved: list[dict]) -> list[dict]:
+    """Tag tea/coffee side talk ``is_chatter`` (``settings.MARK_REFRESHMENT_CHATTER``)."""
+    if not settings.MARK_REFRESHMENT_CHATTER:
+        return resolved
+    marked, tagged = mark_refreshment_chatter(resolved)
+    if tagged:
+        log.info("Tagged %d tea/coffee sentence(s) as side talk in meeting=%s.", tagged, meeting.id)
+    return marked
+
+
+def _meeting_talk(items: list[dict]) -> list[dict]:
+    """Everything except tea/coffee side talk."""
+    return [s for s in items if not s.get("is_chatter")]
+
+
+def _plain_text_lines(persisted: list[dict]) -> list[dict]:
+    """Lines for the merged plain-text record: no commands, no side talk."""
+    return [p for p in persisted if not p["is_command"] and not p.get("is_chatter")]
+
+
+def _meeting_start(meeting: Meeting) -> datetime | None:
+    """When recording began: completion time minus the recorded length (falls back
+    to the scheduled start). Reminder dates/times are worked out from this."""
+    if meeting.conducted_at is not None and meeting.final_elapsed_seconds:
+        return meeting.conducted_at - timedelta(seconds=int(meeting.final_elapsed_seconds))
+    return meeting.scheduled_at
+
+
+def _store_reminders(db: Session, meeting: Meeting, reminders, persisted: list[dict]) -> None:
+    """Save detected time-capsule reminders (non-fatal)."""
+    if isinstance(db, _CaptureSession):
+        return  # preview run: nothing is saved
+    try:
+        from services.reminders import apply_meeting_reminders
+
+        n = apply_meeting_reminders(db, meeting.id, reminders, persisted)
+        if n:
+            log.info("Stored %d time-capsule reminder(s) for meeting=%s.", n, meeting.id)
+    except Exception:
+        db.rollback()
+        log.exception("Storing reminders failed for meeting=%s (non-fatal).", meeting.id)
+
+
+def _store_conflicts(db: Session, meeting: Meeting, actions, persisted: list[dict]) -> None:
+    """Save detected conflict commands (non-fatal: the transcript still completes)."""
+    if isinstance(db, _CaptureSession):
+        return  # preview run: nothing is saved
+    try:
+        from services.conflicts import apply_meeting_conflicts
+
+        n = apply_meeting_conflicts(db, meeting.id, actions, [p["segment_id"] for p in persisted])
+        if n:
+            log.info("Stored %d member conflict change(s) for meeting=%s.", n, meeting.id)
+    except Exception:
+        db.rollback()
+        log.exception("Storing member conflicts failed for meeting=%s (non-fatal).", meeting.id)
 
 
 def _persist_resolved(db: Session, meeting: Meeting, resolved: list[dict]) -> list[dict]:
@@ -478,6 +568,7 @@ def _persist_resolved(db: Session, meeting: Meeting, resolved: list[dict]) -> li
             is_overlap=bool(seg.get("is_overlap")),
             is_command=bool(seg.get("is_command")),
             is_expunged=bool(seg.get("is_expunged")),
+            is_chatter=bool(seg.get("is_chatter")),
             start_sec=seg["start"],
             end_sec=seg["end"],
             text=seg["text"],
@@ -487,11 +578,13 @@ def _persist_resolved(db: Session, meeting: Meeting, resolved: list[dict]) -> li
         db.add(row)
         persisted.append(
             {
+                "segment_id": row.id,
                 "start": seg["start"],
                 "label_name": seg["label_name"],
                 "text": seg["text"],
                 "is_command": bool(seg.get("is_command")),
                 "is_expunged": bool(seg.get("is_expunged")),
+                "is_chatter": bool(seg.get("is_chatter")),
             }
         )
     db.commit()
@@ -518,7 +611,10 @@ def _generate_minutes(db: Session, meeting: Meeting, tx: MeetingTranscript, pers
     if not settings.GEMINI_API_KEY:
         log.info("GEMINI_API_KEY not set — skipping minutes for meeting=%s.", meeting.id)
         return
-    usable = [p for p in persisted if not p.get("is_command") and not p.get("is_expunged")]
+    usable = [
+        p for p in persisted
+        if not p.get("is_command") and not p.get("is_expunged") and not p.get("is_chatter")
+    ]
     if not usable:
         log.info("All content expunged/command-only for meeting=%s — no minutes.", meeting.id)
         return

@@ -72,7 +72,7 @@ class Settings(BaseSettings):
     # Outsiders: a statement (at least OUTSIDER_MIN_SEC long) that scores below
     # OUTSIDER_MAX_SCORE against its cluster's member AND below MATCH_MIN_SCORE
     # against everyone is someone not enrolled (e.g. a passer-by diarization lumped
-    # into a member's cluster) -> shown as "Unknown speaker". 0 disables. Very short
+    # into a member's cluster) -> shown as "OutSider". 0 disables. Very short
     # replies ("Not yet.") carry too little voice to judge, hence MIN_WORDS.
     SPEAKER_OUTSIDER_MAX_SCORE: float = 0.25
     SPEAKER_OUTSIDER_MIN_SEC: float = 1.5
@@ -88,6 +88,12 @@ class Settings(BaseSettings):
     # over-split this causes is absorbed by the matcher (same-voice clusters share
     # a name), so the floor is the safer error.
     DIARIZATION_MIN_SPEAKERS_FROM_PARTICIPANTS: bool = True
+    # Tag tea/coffee interruptions as side talk (is_chatter): an OutSider's "Would
+    # you like tea or coffee?" (and quick answers to it) is kept out of the merged
+    # text, the minutes and the stats; the app hides it or shows it highlighted.
+    # A real message in the same statement stays meeting talk. See
+    # pipeline/refreshments.py. False = nothing is tagged.
+    MARK_REFRESHMENT_CHATTER: bool = True
 
     GEMINI_API_KEY: str | None = None
     GEMINI_MODEL: str = "gemini-2.5-flash"

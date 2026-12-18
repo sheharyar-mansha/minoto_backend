@@ -16,3 +16,7 @@ can use mps. The pipeline degrades to ASR-only when diarization is unavailable.
 from config.settings import settings
 
 PIPELINE_VERSION = settings.PIPELINE_VERSION
+
+# Label for a voice that matches no enrolled member ("OutSider 1", "OutSider 2", …),
+# and for a statement the owner marks as said by nobody in the meeting.
+OUTSIDER_LABEL = "OutSider"

@@ -47,6 +47,7 @@ def get_recurring_topics(
                 seg.is_command.is_(False),
                 seg.is_expunged.is_(False),
                 seg.is_chatter.is_(False),
+                seg.is_confidential.is_(False),
             )
             .order_by(seg.meeting_id, seg.start_sec)
         ).all()
@@ -87,6 +88,7 @@ def get_person_statements(
             seg.matched_contact_id == contact_id,
             seg.is_command.is_(False),
             seg.is_chatter.is_(False),
+            seg.is_confidential.is_(False),
             Meeting.status == "completed",
         )
         .order_by(Meeting.meeting_date.desc(), seg.meeting_id, seg.start_sec)

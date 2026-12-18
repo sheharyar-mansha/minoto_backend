@@ -70,7 +70,7 @@ def apply_speaker_correction(
         ).all()
     )
     target = next((s for s in segs if s.id == segment_id), None)
-    if target is None or target.is_command:
+    if target is None or target.is_command or target.is_confidential:
         raise LookupError("Transcript statement not found")
 
     contact = None
@@ -89,7 +89,8 @@ def apply_speaker_correction(
 
     tx = db.get(MeetingTranscript, meeting.id)
     if tx is not None:
-        ordered = sorted((s for s in segs if not s.is_command and not s.is_chatter), key=lambda s: (s.start_sec, s.end_sec))
+        ordered = sorted(
+            (s for s in segs if not s.is_command and not s.is_chatter and not s.is_confidential), key=lambda s: (s.start_sec, s.end_sec))
         tx.merged_text = format_merged_text(
             [{"start": s.start_sec, "label_name": s.label_name, "text": s.text} for s in ordered]
         )

@@ -70,6 +70,8 @@ def serialize_transcript(db: Session, meeting_id: str) -> MeetingTranscriptOut:
                 is_chatter=bool(r.is_chatter),
             )
             for r in rows
-            if not r.is_command
+            if not r.is_command and not r.is_confidential
         ],
+        # Confidential parts are never returned here — only how many there are.
+        confidential_count=sum(1 for r in rows if r.is_confidential and not r.is_command),
     )

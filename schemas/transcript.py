@@ -35,6 +35,7 @@ class MeetingTranscriptOut(BaseModel):
     error_message: str | None = None
     minutes: MeetingMinutesOut | None = None
     segments: list[MeetingTranscriptSegmentOut] = Field(default_factory=list)
+    confidential_count: int = 0  # "off the record" pieces, behind the owner's password
 
 
 class SpeakerCorrectionIn(BaseModel):

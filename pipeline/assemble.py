@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import re
 
+from pipeline.confidential import find_confidential_word_spans
 from pipeline.conflicts import find_conflict_word_spans
 from pipeline.expunge import find_command_word_spans
 from pipeline.reminders import find_reminder_word_spans
@@ -164,6 +165,7 @@ def group_words_into_segments(
         find_command_word_spans(words)
         + find_conflict_word_spans(words)
         + find_reminder_word_spans(words)
+        + find_confidential_word_spans(words)  # "off the record", "mark … as confidential"
     )
     for sid, (a, b) in enumerate(spans):
         for idx in range(a, b):

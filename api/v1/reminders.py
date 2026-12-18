@@ -82,7 +82,7 @@ def create_reminder(
     if db.get(Meeting, body.meeting_id) is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Meeting not found.")
     seg = db.get(MeetingTranscriptSegment, body.segment_id)
-    if seg is None or seg.meeting_id != body.meeting_id or seg.is_command:
+    if seg is None or seg.meeting_id != body.meeting_id or seg.is_command or seg.is_confidential:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Line not found in this meeting.")
     r = MeetingReminder(
         id=new_id(),

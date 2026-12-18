@@ -155,3 +155,79 @@ def test_cluster_with_no_clean_speech_still_gets_embedded():
     ]
     vecs = build_cluster_vectors(audio, sr, turns, _FakeBackend(EMBEDDING_DIM))
     assert set(vecs) == {"A", "B"}
+
+
+# --- refine_segment_speakers ------------------------------------------------
+
+
+class _MarkerBackend:
+    """Embeds a chunk as the voice whose marker value fills that chunk."""
+
+    def __init__(self, voices: dict[float, np.ndarray]):
+        self.voices = voices
+
+    def embed_waveform(self, chunk, sr):
+        return self.voices[round(float(np.median(chunk)), 1)]
+
+
+def _basis(i: int) -> np.ndarray:
+    v = np.zeros(EMBEDDING_DIM, dtype=np.float32)
+    v[i] = 1.0
+    return v
+
+
+def _refine_fixture():
+    from pipeline.match import refine_segment_speakers
+
+    sr = 100
+    alice, bob, stranger = _basis(0), _basis(1), _basis(2)
+    # 10 s of audio; each span is "spoken" by the voice its marker value names.
+    audio = np.zeros(10 * sr, dtype=np.float32)
+    spans = [(0, 2, 0.1), (2, 4, 0.3), (4, 5.2, 0.3), (6, 8, 0.2)]
+    for s, e, mark in spans:
+        audio[int(s * sr):int(e * sr)] = mark
+    backend = _MarkerBackend({0.1: alice, 0.2: bob, 0.3: stranger})
+    segs = [
+        {"start": s, "end": e, "speaker_label": "S0", "is_overlap": False,
+         "text": "one two three four five"}
+        for s, e, _ in spans
+    ]
+    assignment = {"S0": {"contact_id": "alice", "score": 0.8, "status": "matched"}}
+    n = refine_segment_speakers(
+        audio, sr, segs, assignment, {"alice": alice, "bob": bob}, backend,
+        min_sec=1.0, min_score=0.35, min_margin=0.05, min_gain=0.1,
+        outsider_max_score=0.25, outsider_min_sec=1.5, outsider_min_words=4,
+    )
+    return n, segs
+
+
+def test_refine_marks_unenrolled_voice_in_member_cluster_as_outsider():
+    n, segs = _refine_fixture()
+    assert "assignment" not in segs[0]  # alice really is alice
+    assert segs[1]["assignment"]["outsider"] is True
+    assert segs[1]["assignment"]["contact_id"] is None
+    assert segs[3]["assignment"]["contact_id"] == "bob"  # merged-in member still relabelled
+    assert n == 2
+
+
+def test_refine_leaves_short_unclear_statements_with_cluster():
+    # 1.2 s is too short to call someone an outsider reliably.
+    _, segs = _refine_fixture()
+    assert "assignment" not in segs[2]
+
+
+def test_refine_does_not_call_a_two_word_reply_an_outsider():
+    # "Not yet." carries too little voice to judge: it stays with its cluster.
+    import pipeline.match as M
+
+    sr = 100
+    alice, stranger = _basis(0), _basis(2)
+    audio = np.full(3 * sr, 0.3, dtype=np.float32)
+    seg = {"start": 0, "end": 2.5, "speaker_label": "S0", "is_overlap": False, "text": "Not yet."}
+    n = M.refine_segment_speakers(
+        audio, sr, [seg], {"S0": {"contact_id": "alice"}},
+        {"alice": alice, "bob": _basis(1)}, _MarkerBackend({0.3: stranger}),
+        min_sec=1.0, min_score=0.35, min_margin=0.05, min_gain=0.1,
+        outsider_max_score=0.25, outsider_min_sec=1.5, outsider_min_words=4,
+    )
+    assert n == 0 and "assignment" not in seg

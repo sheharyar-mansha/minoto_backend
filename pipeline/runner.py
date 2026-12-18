@@ -142,7 +142,9 @@ def generate_meeting_transcript(
         db.commit()
 
 
-def _run_pipeline(db: Session, meeting: Meeting, tx: MeetingTranscript) -> None:
+def _run_pipeline(
+    db: Session, meeting: Meeting, tx: MeetingTranscript, *, minutes: bool = True
+) -> None:
     from pipeline.audio_io import load_mono_wav
 
     # --- Load ---------------------------------------------------------------
@@ -207,7 +209,7 @@ def _run_pipeline(db: Session, meeting: Meeting, tx: MeetingTranscript) -> None:
     if turns is None:
         # Graceful degradation: no diarization -> ASR-only, single speaker.
         log.warning("Diarization unavailable for meeting=%s — ASR-only transcript.", meeting.id)
-        _run_asr_only(db, meeting, tx, asr_audio, initial_prompt)
+        _run_asr_only(db, meeting, tx, asr_audio, initial_prompt, minutes=minutes)
         return
 
     turns = _mark_overlaps(turns)
@@ -262,7 +264,8 @@ def _run_pipeline(db: Session, meeting: Meeting, tx: MeetingTranscript) -> None:
     db.commit()
 
     # --- Minutes ------------------------------------------------------------
-    _generate_minutes(db, meeting, tx, persisted)
+    if minutes:
+        _generate_minutes(db, meeting, tx, persisted)
 
     tx.status = "completed"
     tx.pipeline_stage = "completed"
@@ -277,6 +280,8 @@ def _run_asr_only(
     tx: MeetingTranscript,
     audio,
     initial_prompt: str | None,
+    *,
+    minutes: bool = True,
 ) -> None:
     """Fallback path when diarization is unavailable: transcribe, label OutSider 1."""
     _set_stage(db, tx, "transcribing")
@@ -323,13 +328,47 @@ def _run_asr_only(
     tx.merged_text = format_merged_text(_plain_text_lines(persisted))
     db.commit()
 
-    _generate_minutes(db, meeting, tx, persisted)
+    if minutes:
+        _generate_minutes(db, meeting, tx, persisted)
 
     tx.status = "completed"
     tx.pipeline_stage = "completed"
     tx.generated_at = datetime.now()
     db.commit()
     log.info("ASR-only transcript completed for meeting=%s (%d segments)", meeting.id, len(persisted))
+
+
+class _CaptureSession:
+    """Stands in for the DB session in a preview run: keeps added rows, writes nothing."""
+
+    def __init__(self) -> None:
+        self.rows: list = []
+
+    def add(self, obj) -> None:
+        self.rows.append(obj)
+
+    def commit(self) -> None:
+        pass
+
+    def execute(self, *a, **k) -> None:
+        pass
+
+    def rollback(self) -> None:
+        pass
+
+
+def preview_meeting_transcript(meeting: Meeting) -> list[MeetingTranscriptSegment]:
+    """Run the full offline pipeline on a meeting and return its segments WITHOUT
+    saving anything (no transcript row, no segments, no minutes). For trying the
+    current pipeline from Postman/curl and comparing with what is stored."""
+    from types import SimpleNamespace
+
+    capture = _CaptureSession()
+    tx = SimpleNamespace(pipeline_stage=None, merged_text=None, minutes_json=None,
+                         status=None, generated_at=None)
+    _run_pipeline(capture, meeting, tx, minutes=False)  # type: ignore[arg-type]
+    segs = [r for r in capture.rows if isinstance(r, MeetingTranscriptSegment)]
+    return sorted(segs, key=lambda r: r.start_sec)
 
 
 def _load_contact_vectors(contacts) -> dict[str, "object"]:
@@ -397,6 +436,11 @@ def _persist_segments(
                 label_name, name_source = contact.name, "fallback"
             match_status = "matched"
             names = [contact.spoken_name or "", contact.name or ""]
+        elif assignment.get("outsider"):
+            # Sounds like nobody enrolled, though diarization put it in a member's
+            # cluster: its own anonymous speaker, never that member's statement.
+            label_name, name_source, match_status = OUTSIDER_LABEL, "fallback", "unknown"
+            contact_id, label = None, "OUTSIDER"
         else:
             label_name = label_fallback.get(label, f"{OUTSIDER_LABEL} 1")
             name_source = "fallback"
@@ -479,6 +523,8 @@ def _meeting_start(meeting: Meeting) -> datetime | None:
 
 def _store_reminders(db: Session, meeting: Meeting, reminders, persisted: list[dict]) -> None:
     """Save detected time-capsule reminders (non-fatal)."""
+    if isinstance(db, _CaptureSession):
+        return  # preview run: nothing is saved
     try:
         from services.reminders import apply_meeting_reminders
 
@@ -492,6 +538,8 @@ def _store_reminders(db: Session, meeting: Meeting, reminders, persisted: list[d
 
 def _store_conflicts(db: Session, meeting: Meeting, actions, persisted: list[dict]) -> None:
     """Save detected conflict commands (non-fatal: the transcript still completes)."""
+    if isinstance(db, _CaptureSession):
+        return  # preview run: nothing is saved
     try:
         from services.conflicts import apply_meeting_conflicts
 

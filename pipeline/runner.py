@@ -318,7 +318,7 @@ def _run_asr_only(
     ]
     resolved = _mark_confidential_and_chatter(meeting, resolved)
     content = _meeting_talk(resolved)
-    apply_expunge_commands(content)
+    apply_expunge_commands(content, allow_revert=settings.DETECT_EXPUNGE_REVERT)
     # Unknown speaker: conflict commands are hidden but nothing is recorded.
     actions = detect_conflict_commands(content, {})
     reminders = detect_reminder_commands(content, _meeting_start(meeting))
@@ -478,7 +478,7 @@ def _persist_segments(
     content = _meeting_talk(resolved)
 
     # 2. Detect + apply spoken expunge commands (annotates is_command/is_expunged).
-    apply_expunge_commands(content)
+    apply_expunge_commands(content, allow_revert=settings.DETECT_EXPUNGE_REVERT)
 
     # 2b. "Don't put me in a meeting with X" commands (after expunge, so an
     #     expunged command is ignored). Marks them is_command too.

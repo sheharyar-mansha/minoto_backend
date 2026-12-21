@@ -9,6 +9,7 @@ from models.meeting import Meeting
 from models.meeting_transcript import MeetingTranscript
 from models.user import User
 from schemas.transcript import MeetingTranscriptOut, SpeakerCorrectionIn
+from services.expunge_restore import restore_expunged
 from services.meeting_present import load_meeting_with_contacts
 from services.speaker_correction import apply_speaker_correction
 from services.transcript_jobs import run_generate_meeting_transcript_task
@@ -104,6 +105,26 @@ def correct_segment_speaker(
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+    return serialize_transcript(db, meeting_id)
+
+
+@router.post(
+    "/{meeting_id}/transcript/segments/{segment_id}/restore", response_model=MeetingTranscriptOut
+)
+def restore_expunged_segment(
+    meeting_id: str,
+    segment_id: str,
+    user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> MeetingTranscriptOut:
+    """Owner turns an expunged statement back into a normal one. Returns the
+    updated transcript. The AI summary is not regenerated."""
+    if db.get(Meeting, meeting_id) is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Meeting not found")
+    try:
+        restore_expunged(db, meeting_id, segment_id)
+    except LookupError as e:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(e)) from e
     return serialize_transcript(db, meeting_id)
 
 

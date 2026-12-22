@@ -48,6 +48,9 @@ class MeetingTranscriptSegment(Base):
     # Said "off the record" / marked confidential (see pipeline.confidential): never
     # in the transcript, merged text, minutes or stats; owner sees it behind a password.
     is_confidential: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Marked "important" by a spoken command (see pipeline.important) or by the owner:
+    # stays in the transcript, tagged, and is listed again in an "Important points" card.
+    is_important: Mapped[bool] = mapped_column(Boolean, default=False)
 
     start_sec: Mapped[float] = mapped_column(Float, default=0)
     end_sec: Mapped[float] = mapped_column(Float, default=0)

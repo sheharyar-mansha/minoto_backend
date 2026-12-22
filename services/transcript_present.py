@@ -68,6 +68,7 @@ def serialize_transcript(db: Session, meeting_id: str) -> MeetingTranscriptOut:
                 is_overlap=bool(r.is_overlap),
                 is_expunged=bool(r.is_expunged),
                 is_chatter=bool(r.is_chatter),
+                is_important=bool(r.is_important),
             )
             for r in rows
             if not r.is_command and not r.is_confidential

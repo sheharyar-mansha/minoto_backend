@@ -41,6 +41,7 @@ from pipeline.assemble import (
 from pipeline.confidential import apply_confidential_commands
 from pipeline.conflicts import detect_conflict_commands
 from pipeline.expunge import apply_expunge_commands
+from pipeline.important import apply_important_commands
 from pipeline.refreshments import mark_refreshment_chatter
 from pipeline.reminders import detect_reminder_commands
 from utils.ids import new_id
@@ -54,6 +55,7 @@ class _MinutesSeg:
 
     text: str
     speaker_name: str
+    important: bool = False  # marked "important" in the meeting (IMPORTANT_IN_SUMMARY)
 
 
 def _set_stage(db: Session, tx: MeetingTranscript, stage: str) -> None:
@@ -318,6 +320,7 @@ def _run_asr_only(
     ]
     resolved = _mark_confidential_and_chatter(meeting, resolved)
     content = _meeting_talk(resolved)
+    _mark_important(meeting, content)
     apply_expunge_commands(content, allow_revert=settings.DETECT_EXPUNGE_REVERT)
     # Unknown speaker: conflict commands are hidden but nothing is recorded.
     actions = detect_conflict_commands(content, {})
@@ -477,6 +480,10 @@ def _persist_segments(
     resolved = _mark_confidential_and_chatter(meeting, resolved)
     content = _meeting_talk(resolved)
 
+    # 1c. "Mark that as important" (before expunge/reminders, so their look-back
+    #     skips these command lines). Annotates is_command / is_important.
+    _mark_important(meeting, content)
+
     # 2. Detect + apply spoken expunge commands (annotates is_command/is_expunged).
     apply_expunge_commands(content, allow_revert=settings.DETECT_EXPUNGE_REVERT)
 
@@ -506,6 +513,15 @@ def _mark_chatter(meeting: Meeting, resolved: list[dict]) -> list[dict]:
     if tagged:
         log.info("Tagged %d tea/coffee sentence(s) as side talk in meeting=%s.", tagged, meeting.id)
     return marked
+
+
+def _mark_important(meeting: Meeting, content: list[dict]) -> None:
+    """Spoken "mark … as important" commands (``settings.DETECT_IMPORTANT_COMMANDS``)."""
+    if not settings.DETECT_IMPORTANT_COMMANDS:
+        return
+    n = apply_important_commands(content)
+    if n:
+        log.info("Marked %d statement(s) important in meeting=%s.", n, meeting.id)
 
 
 def _mark_confidential_and_chatter(meeting: Meeting, resolved: list[dict]) -> list[dict]:
@@ -609,6 +625,7 @@ def _persist_resolved(db: Session, meeting: Meeting, resolved: list[dict]) -> li
             is_expunged=bool(seg.get("is_expunged")),
             is_chatter=bool(seg.get("is_chatter")),
             is_confidential=bool(seg.get("is_confidential")),
+            is_important=bool(seg.get("is_important")),
             start_sec=seg["start"],
             end_sec=seg["end"],
             text=seg["text"],
@@ -626,6 +643,7 @@ def _persist_resolved(db: Session, meeting: Meeting, resolved: list[dict]) -> li
                 "is_expunged": bool(seg.get("is_expunged")),
                 "is_chatter": bool(seg.get("is_chatter")),
                 "is_confidential": bool(seg.get("is_confidential")),
+                "is_important": bool(seg.get("is_important")),
             }
         )
     db.commit()
@@ -664,7 +682,14 @@ def _generate_minutes(db: Session, meeting: Meeting, tx: MeetingTranscript, pers
     try:
         from pipeline.minutes.gemini_minutes import generate_minutes
 
-        segs = [_MinutesSeg(text=p["text"], speaker_name=p["label_name"]) for p in usable]
+        segs = [
+            _MinutesSeg(
+                text=p["text"],
+                speaker_name=p["label_name"],
+                important=settings.IMPORTANT_IN_SUMMARY and bool(p.get("is_important")),
+            )
+            for p in usable
+        ]
         draft = generate_minutes(segs, meeting.title)
         tx.minutes_json = json.dumps(dataclasses.asdict(draft))
         db.commit()

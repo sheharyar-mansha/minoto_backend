@@ -107,6 +107,15 @@ class Settings(BaseSettings):
     # the statement removed by the most recent expunge command (said twice, the one
     # before that too). False = those words stay in the transcript as normal talk.
     DETECT_EXPUNGE_REVERT: bool = True
+    # Spoken "mark that as important" / "mark my last statement as important" / "mark
+    # the last statement of Sara as important" / "mark the next statement as
+    # important". The statement is tagged is_important (shown in the transcript and in
+    # an "Important points" card, to the owner and members). False = no detection;
+    # the words stay in the transcript as normal talk.
+    DETECT_IMPORTANT_COMMANDS: bool = True
+    # Tell the AI summary which statements were marked important, so it makes sure
+    # to cover them. Only affects the summary (the one step that needs internet).
+    IMPORTANT_IN_SUMMARY: bool = True
 
     GEMINI_API_KEY: str | None = None
     GEMINI_MODEL: str = "gemini-2.5-flash"

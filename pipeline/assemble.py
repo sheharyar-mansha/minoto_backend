@@ -18,6 +18,7 @@ import re
 from pipeline.confidential import find_confidential_word_spans
 from pipeline.conflicts import find_conflict_word_spans
 from pipeline.expunge import find_command_word_spans
+from pipeline.important import find_important_word_spans
 from pipeline.reminders import find_reminder_word_spans
 
 log = logging.getLogger(__name__)
@@ -166,6 +167,7 @@ def group_words_into_segments(
         + find_conflict_word_spans(words)
         + find_reminder_word_spans(words)
         + find_confidential_word_spans(words)  # "off the record", "mark … as confidential"
+        + find_important_word_spans(words)  # "mark that as important"
     )
     for sid, (a, b) in enumerate(spans):
         for idx in range(a, b):

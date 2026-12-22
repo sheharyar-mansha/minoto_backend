@@ -17,6 +17,7 @@ class MeetingTranscriptSegmentOut(BaseModel):
     is_overlap: bool = False
     is_expunged: bool = False  # redacted by a spoken command — app renders it blue
     is_chatter: bool = False  # tea/coffee side talk — app hides it or highlights it
+    is_important: bool = False  # marked "important" — app tags it and lists it in a card
 
 
 class MeetingMinutesOut(BaseModel):
@@ -43,3 +44,7 @@ class SpeakerCorrectionIn(BaseModel):
     contact_id: str | None = None
     # Also relabel every other statement currently shown under the same speaker.
     apply_to_matching: bool = False
+
+
+class ImportantMarkIn(BaseModel):
+    important: bool = True  # false = unmark

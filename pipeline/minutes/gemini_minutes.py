@@ -46,16 +46,26 @@ def generate_minutes(segments: list[MinutesSegment], meeting_title: str) -> Minu
         raise RuntimeError("GEMINI_API_KEY is not set — cannot generate structured minutes.")
 
     transcript_lines = [
-        f"{getattr(seg, 'speaker_name', None) or 'Unknown'}: {seg.text.strip()}"
+        ("[IMPORTANT] " if getattr(seg, "important", False) else "")
+        + f"{getattr(seg, 'speaker_name', None) or 'Unknown'}: {seg.text.strip()}"
         for seg in segments
         if (seg.text or "").strip()
     ]
+    # Statements the meeting marked important ("mark that as important").
+    important_note = (
+        "Lines starting with [IMPORTANT] were marked important during the meeting: "
+        "make sure each of them is clearly covered in the summary (and in decisions or "
+        "action items when it is one).\n"
+        if any(getattr(seg, "important", False) for seg in segments)
+        else ""
+    )
 
     prompt = (
         "You produce meeting minutes as strict JSON only.\n"
         'Schema: {"summary": string, "decisions": string[], '
         '"action_items": [{"assignee": string, "task": string, "due_date": string|null}]}\n'
-        f"Meeting title: {meeting_title}\n\nTranscript:\n"
+        + important_note
+        + f"Meeting title: {meeting_title}\n\nTranscript:\n"
         + "\n".join(transcript_lines)
     )
     url = (

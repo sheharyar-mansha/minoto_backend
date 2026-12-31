@@ -231,3 +231,136 @@ def test_refine_does_not_call_a_two_word_reply_an_outsider():
         outsider_max_score=0.25, outsider_min_sec=1.5, outsider_min_words=4,
     )
     assert n == 0 and "assignment" not in seg
+
+
+# --- outsiders: enrolled non-participants, short replies, grouping by voice ---
+
+
+def _audio_with(spans, sr=100, total=30):
+    audio = np.zeros(total * sr, dtype=np.float32)
+    for s, e, mark in spans:
+        audio[int(s * sr):int(e * sr)] = mark
+    return audio
+
+
+def test_refine_recognises_a_non_participant_even_short_and_overlapped():
+    import pipeline.match as M
+
+    sr = 100
+    alice, bob, jawad = _basis(0), _basis(1), _basis(3)
+    audio = _audio_with([(0, 1.0, 0.4)], sr)
+    seg = {"start": 0, "end": 1.0, "speaker_label": "S0", "is_overlap": True,
+           "text": "Do you want a coffee?"}
+    n = M.refine_segment_speakers(
+        audio, sr, [seg], {"S0": {"contact_id": "alice"}},
+        {"alice": alice, "bob": bob}, _MarkerBackend({0.4: jawad}),
+        other_vectors={"jawad": jawad},
+    )
+    assert n == 1
+    assert seg["assignment"]["contact_id"] is None
+    assert seg["assignment"]["outsider_of"] == "jawad"
+
+
+def test_refine_runs_for_a_single_participant_meeting():
+    import pipeline.match as M
+
+    sr = 100
+    alice, jawad = _basis(0), _basis(3)
+    audio = _audio_with([(0, 1.2, 0.4)], sr)
+    seg = {"start": 0, "end": 1.2, "speaker_label": "S0", "is_overlap": False,
+           "text": "My name is Jawad."}
+    n = M.refine_segment_speakers(
+        audio, sr, [seg], {"S0": {"contact_id": "alice"}},
+        {"alice": alice}, _MarkerBackend({0.4: jawad}), other_vectors={"jawad": jawad},
+    )
+    assert n == 1 and seg["assignment"].get("outsider") is True
+
+
+def test_refine_moves_a_short_reply_only_on_a_clear_lead():
+    import pipeline.match as M
+
+    sr = 100
+    alice, bob = _basis(0), _basis(1)
+    audio = _audio_with([(0, 0.5, 0.2), (2, 2.5, 0.5)], sr)
+    clear = {"start": 0, "end": 0.5, "speaker_label": "S0", "is_overlap": False, "text": "Bye-bye."}
+    # Mostly alice with a hint of bob: no clear lead, stays alice.
+    vague = {"start": 2, "end": 2.5, "speaker_label": "S0", "is_overlap": False, "text": "Okay."}
+    mixed = alice * 0.8 + bob * 0.6
+    n = M.refine_segment_speakers(
+        audio, sr, [clear, vague], {"S0": {"contact_id": "alice"}},
+        {"alice": alice, "bob": bob}, _MarkerBackend({0.2: bob, 0.5: mixed}),
+    )
+    assert n == 1
+    assert clear["assignment"]["contact_id"] == "bob"
+    assert "assignment" not in vague
+
+
+def test_unknown_cluster_statement_strongly_like_a_member_goes_back_to_them():
+    import pipeline.match as M
+
+    sr = 100
+    alice, bob = _basis(0), _basis(1)
+    audio = _audio_with([(0, 2.0, 0.1)], sr)
+    seg = {"start": 0, "end": 2.0, "speaker_label": "S9", "is_overlap": False,
+           "text": "Sure, until it confidently invents an API."}
+    n = M.refine_segment_speakers(
+        audio, sr, [seg], {"S9": {"contact_id": None}},
+        {"alice": alice, "bob": bob}, _MarkerBackend({0.1: alice}),
+    )
+    assert n == 1 and seg["assignment"]["contact_id"] == "alice"
+
+
+def test_flag_outsider_clusters_unmatches_a_non_participant_cluster():
+    from pipeline.match import flag_outsider_clusters
+
+    alice, jawad = _basis(0), _basis(3)
+    assignment = {"S0": {"contact_id": "alice", "score": 0.4, "status": "matched"},
+                  "S1": {"contact_id": "alice", "score": 0.9, "status": "matched"}}
+    vecs = {"S0": jawad * 0.9 + alice * 0.4, "S1": alice}
+    n = flag_outsider_clusters(vecs, assignment, {"jawad": jawad})
+    assert n == 1
+    assert assignment["S0"]["contact_id"] is None
+    assert assignment["S1"]["contact_id"] == "alice"
+
+
+def _out(start, end, label, voice=None, outsider_of=None, cluster_out=False):
+    seg = {"start": start, "end": end, "speaker_label": label}
+    if voice is not None:
+        seg["_voice"] = voice
+    if not cluster_out:
+        seg["assignment"] = {"contact_id": None, "outsider": True}
+        if outsider_of:
+            seg["assignment"]["outsider_of"] = outsider_of
+    return seg
+
+
+def test_group_outsiders_numbers_one_voice_once_across_clusters():
+    from pipeline.match import group_outsiders
+
+    jawad, kashf = _basis(3), _basis(4)
+    unknown = {"S2": {"contact_id": None}, "S3": {"contact_id": None},
+               "S1": {"contact_id": "alice"}}
+    segs = [
+        {"start": 1.0, "end": 2.0, "speaker_label": "S1"},  # a member, untouched
+        _out(8.0, 9.2, "S1", jawad, outsider_of="jawad"),
+        _out(10.0, 11.0, "S2", kashf, cluster_out=True),
+        _out(22.0, 22.4, "S3", None, cluster_out=True),  # too short: joins the latest
+        _out(24.0, 25.4, "S1", jawad, outsider_of="jawad"),
+    ]
+    n = group_outsiders(segs, unknown, {"jawad": jawad, "kashf": kashf})
+    assert n == 2
+    assert "outsider_no" not in segs[0]
+    assert [s["outsider_no"] for s in segs[1:]] == [1, 2, 2, 1]
+
+
+def test_group_outsiders_treats_a_twice_enrolled_voice_as_one():
+    from pipeline.match import group_outsiders
+
+    shery = _basis(5)
+    twin = shery * 0.97 + _basis(6) * 0.24  # same person enrolled again
+    others = {"shery": shery, "twin": twin}
+    a = shery * 0.75 + _basis(7) * 0.66  # scores shery a bit above twin
+    b = twin * 0.75 + _basis(7) * 0.66  # scores twin a bit above shery
+    segs = [_out(10.0, 11.0, "S1", a), _out(24.0, 25.0, "S1", b)]
+    assert group_outsiders(segs, {"S1": {"contact_id": "alice"}}, others) == 1
+    assert segs[0]["outsider_no"] == segs[1]["outsider_no"] == 1

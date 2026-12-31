@@ -184,6 +184,11 @@ def _run_pipeline(
 
     # Enrolled voiceprints for identification (same model as cluster embeddings).
     contact_vectors = _load_contact_vectors(contacts)
+    # Voiceprints of enrolled people NOT in this meeting: an outsider who walks in
+    # is often a teammate, and recognising their voice beats guessing.
+    other_vectors = (
+        _load_other_vectors(meeting, contacts) if settings.SPEAKER_OUTSIDER_CHECK_OTHERS else {}
+    )
 
     # --- Diarize ------------------------------------------------------------
     _set_stage(db, tx, "diarizing")
@@ -220,7 +225,7 @@ def _run_pipeline(
     # --- Identify speakers --------------------------------------------------
     _set_stage(db, tx, "matching")
     try:
-        cluster_assignment = _match_speakers(raw_audio, sr, turns, contact_vectors)
+        cluster_assignment = _match_speakers(raw_audio, sr, turns, contact_vectors, other_vectors)
     except Exception:
         # Embedding/matching failure must not sink an otherwise-good diarized
         # transcript — label every cluster unknown and keep going.
@@ -247,11 +252,21 @@ def _run_pipeline(
             from pipeline.speaker.backends import get_embedding_backend
 
             n = refine_segment_speakers(
-                raw_audio, sr, grouped, cluster_assignment, contact_vectors, get_embedding_backend()
+                raw_audio, sr, grouped, cluster_assignment, contact_vectors, get_embedding_backend(),
+                other_vectors=other_vectors,
             )
             log.info("Per-statement check relabelled %d statement(s) for meeting=%s.", n, meeting.id)
         except Exception:
             log.exception("Per-statement speaker check failed for meeting=%s (non-fatal).", meeting.id)
+
+    if settings.SPEAKER_GROUP_OUTSIDERS:
+        try:
+            from pipeline.match import group_outsiders
+
+            n = group_outsiders(grouped, cluster_assignment, other_vectors)
+            log.info("Found %d outsider(s) for meeting=%s.", n, meeting.id)
+        except Exception:
+            log.exception("Outsider grouping failed for meeting=%s (non-fatal).", meeting.id)
 
     contacts_by_id = {c.id: c for c in contacts}
     label_fallback = _speaker_label_map([t["speaker_label"] for t in turns])
@@ -395,8 +410,25 @@ def _load_contact_vectors(contacts) -> dict[str, "object"]:
     return vectors
 
 
-def _match_speakers(audio, sr, turns, contact_vectors) -> dict[str, dict]:
-    from pipeline.match import build_cluster_vectors, match_clusters
+def _load_other_vectors(meeting: Meeting, contacts) -> dict[str, "object"]:
+    """Voiceprints of every enrolled contact who is NOT in this meeting."""
+    from sqlalchemy.orm import object_session
+
+    from models.contact import Contact
+
+    sess = object_session(meeting)
+    if sess is None:
+        return {}
+    in_meeting = {c.id for c in contacts}
+    others = [
+        c for c in sess.query(Contact).filter(Contact.voice_embedding_json.isnot(None)).all()
+        if c.id not in in_meeting
+    ]
+    return _load_contact_vectors(others)
+
+
+def _match_speakers(audio, sr, turns, contact_vectors, other_vectors=None) -> dict[str, dict]:
+    from pipeline.match import build_cluster_vectors, flag_outsider_clusters, match_clusters
     from pipeline.speaker.backends import get_embedding_backend
 
     if not contact_vectors:
@@ -406,7 +438,9 @@ def _match_speakers(audio, sr, turns, contact_vectors) -> dict[str, dict]:
 
     backend = get_embedding_backend()
     cluster_vectors = build_cluster_vectors(audio, sr, turns, backend)
-    return match_clusters(cluster_vectors, contact_vectors)
+    assignment = match_clusters(cluster_vectors, contact_vectors)
+    flag_outsider_clusters(cluster_vectors, assignment, other_vectors)
+    return assignment
 
 
 def _persist_segments(
@@ -440,6 +474,11 @@ def _persist_segments(
                 label_name, name_source = contact.name, "fallback"
             match_status = "matched"
             names = [contact.spoken_name or "", contact.name or ""]
+        elif seg.get("outsider_no"):
+            # Outsiders numbered by voice (one person = one "OutSider N").
+            n = seg["outsider_no"]
+            label_name, name_source, match_status = f"{OUTSIDER_LABEL} {n}", "fallback", "unknown"
+            contact_id, label = None, f"OUTSIDER_{n}"
         elif assignment.get("outsider"):
             # Sounds like nobody enrolled, though diarization put it in a member's
             # cluster: its own anonymous speaker, never that member's statement.

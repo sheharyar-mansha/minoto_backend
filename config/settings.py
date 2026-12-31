@@ -74,9 +74,39 @@ class Settings(BaseSettings):
     # against everyone is someone not enrolled (e.g. a passer-by diarization lumped
     # into a member's cluster) -> shown as "OutSider". 0 disables. Very short
     # replies ("Not yet.") carry too little voice to judge, hence MIN_WORDS.
+    # (Was 1.5 s / 4 words: that let short outsider lines such as "Do you want a
+    # coffee?" (about 1 s) keep a member's name.)
     SPEAKER_OUTSIDER_MAX_SCORE: float = 0.25
-    SPEAKER_OUTSIDER_MIN_SEC: float = 1.5
-    SPEAKER_OUTSIDER_MIN_WORDS: int = 4
+    SPEAKER_OUTSIDER_MIN_SEC: float = 0.8
+    SPEAKER_OUTSIDER_MIN_WORDS: int = 2
+    # Outsiders who ARE enrolled (a teammate who walks in but isn't in this
+    # meeting): compare every statement, and every cluster, with the voiceprints
+    # of enrolled people NOT in the meeting. A statement that sounds like one of
+    # them (>= OTHER_MIN_SCORE) clearly more than like any participant (by
+    # OTHER_MARGIN) is an OutSider. A whole cluster needs CLUSTER_MIN_SCORE.
+    # False = only the meeting's own voiceprints are used (the old behaviour).
+    SPEAKER_OUTSIDER_CHECK_OTHERS: bool = True
+    SPEAKER_OUTSIDER_OTHER_MIN_SCORE: float = 0.35
+    SPEAKER_OUTSIDER_OTHER_MARGIN: float = 0.15
+    SPEAKER_OUTSIDER_CLUSTER_MIN_SCORE: float = 0.45
+    # Also re-check statements that overlap someone else's speech (they used to
+    # be skipped, so an outsider talking over a member kept the member's name).
+    SPEAKER_REFINE_OVERLAP: bool = True
+    # Short replies ("Bye-bye", under REFINE_MIN_SEC) move to another member only
+    # on a very clear lead: >= SHORT_MIN_SCORE and SHORT_MIN_GAIN above the
+    # cluster's member. False = short replies keep their cluster's name.
+    SPEAKER_SHORT_RELABEL: bool = True
+    SPEAKER_SHORT_MIN_SEC: float = 0.3
+    SPEAKER_SHORT_MIN_SCORE: float = 0.28
+    SPEAKER_SHORT_MIN_GAIN: float = 0.3
+    # A statement in an unknown (outsider) cluster that matches a member at least
+    # this strongly is given back to that member.
+    SPEAKER_PULL_MIN_SCORE: float = 0.5
+    # Number outsiders by voice: one outsider = one "OutSider N" (1, 2, … in order
+    # of appearance), even when diarization split them into several clusters.
+    # False = old naming (cluster-based "OutSider N", plain "OutSider" for
+    # per-statement outsiders).
+    SPEAKER_GROUP_OUTSIDERS: bool = True
     # Diarization speaker-count handling: pyannote estimates how many people spoke,
     # capped at (meeting participants + this) so far-field audio can't explode into
     # many clusters, while leaving room for un-enrolled outsiders. Never an exact

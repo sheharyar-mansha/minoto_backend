@@ -36,7 +36,14 @@ from pipeline.speaker.backends import EMBEDDING_DIM, normalize_embedding_vector
 
 log = logging.getLogger(__name__)
 
-__all__ = ["cosine", "match_clusters", "build_cluster_vectors", "refine_segment_speakers"]
+__all__ = [
+    "cosine",
+    "match_clusters",
+    "build_cluster_vectors",
+    "refine_segment_speakers",
+    "flag_outsider_clusters",
+    "group_outsiders",
+]
 
 # Cap on how much of a cluster's speech we pool before embedding.
 _MAX_POOL_SECONDS = 18.0
@@ -252,6 +259,41 @@ def match_clusters(
     return result
 
 
+def _best(vec: np.ndarray, vectors: dict[str, np.ndarray]) -> list[tuple[str, float]]:
+    """Contacts sorted by cosine to ``vec``, best first."""
+    return sorted(((cid, cosine(vec, cv)) for cid, cv in vectors.items()), key=lambda x: x[1], reverse=True)
+
+
+def flag_outsider_clusters(
+    cluster_vectors: dict[str, np.ndarray],
+    assignment: dict[str, dict],
+    other_vectors: dict[str, np.ndarray] | None,
+    *,
+    min_score: float | None = None,
+    margin: float | None = None,
+) -> int:
+    """Un-match clusters that sound clearly more like an enrolled person who is NOT
+    in this meeting than like the member they were matched to (a whole cluster of
+    an outsider's speech). Returns how many clusters were un-matched."""
+    if not other_vectors or not settings.SPEAKER_OUTSIDER_CHECK_OTHERS:
+        return 0
+    min_score = settings.SPEAKER_OUTSIDER_CLUSTER_MIN_SCORE if min_score is None else min_score
+    margin = settings.SPEAKER_OUTSIDER_OTHER_MARGIN if margin is None else margin
+    n = 0
+    for lab, a in assignment.items():
+        vec = cluster_vectors.get(lab)
+        if vec is None or not a.get("contact_id"):
+            continue
+        ob_id, ob = _best(vec, other_vectors)[0]
+        own = a.get("score") or 0.0
+        if ob >= min_score and ob - own >= margin:
+            log.info("Cluster %s sounds like non-participant %s (%.2f vs %.2f) — outsider.",
+                     lab, ob_id[:8], ob, own)
+            a.update(contact_id=None, status="unknown")
+            n += 1
+    return n
+
+
 def refine_segment_speakers(
     audio: np.ndarray,
     sr: int,
@@ -260,6 +302,7 @@ def refine_segment_speakers(
     contact_vectors: dict[str, np.ndarray],
     backend,
     *,
+    other_vectors: dict[str, np.ndarray] | None = None,
     min_sec: float | None = None,
     min_score: float | None = None,
     min_margin: float | None = None,
@@ -270,19 +313,30 @@ def refine_segment_speakers(
 ) -> int:
     """Second opinion per statement: fix statements a merged cluster mislabelled.
 
-    Diarization sometimes lumps two people into one cluster for part of a meeting,
-    and then every statement in it gets the cluster's name. Here each statement
-    long enough to embed reliably is compared to the voiceprints on its own; it is
-    relabelled only when it clearly belongs to someone else:
-      * its best contact clears ``min_score`` and beats the runner-up by ``min_margin``,
-      * and beats the cluster's contact by at least ``min_gain``.
+    Diarization sometimes lumps two people into one cluster (often a member and
+    an outsider), and then every statement in it gets the cluster's name. Each
+    statement is embedded on its own and compared to the meeting's voiceprints
+    (``contact_vectors``) and, when given, to the voiceprints of enrolled people
+    who are NOT in this meeting (``other_vectors``). In order:
 
-    A statement that sounds like nobody enrolled (below ``outsider_max_score``
-    against its cluster's member and below ``min_score`` against everyone, and at
-    least ``outsider_min_sec`` long with ``outsider_min_words`` words) is marked an outsider instead: unknown speaker.
+      1. **Outsider, recognised** (``SPEAKER_OUTSIDER_CHECK_OTHERS``): it sounds
+         clearly more like someone not in the meeting than like any participant.
+      2. **Another member**: its best participant clears ``min_score``, beats the
+         runner-up by ``min_margin`` and the cluster's member by ``min_gain``.
+      3. **Outsider, unknown voice**: below ``outsider_max_score`` against its
+         cluster's member and below ``min_score`` against everyone, at least
+         ``outsider_min_sec`` long with ``outsider_min_words`` words.
+      4. **Short reply** (``SPEAKER_SHORT_RELABEL``): a statement too short for 2
+         ("Bye-bye") moves to another member only on a very clear lead.
 
-    Sets ``seg["assignment"]`` on relabelled segments (same shape as a
-    cluster_assignment entry) and returns how many were changed.
+    A statement in an UNKNOWN cluster is pulled into a member only when it matches
+    them strongly (``SPEAKER_PULL_MIN_SCORE``). Overlapped statements are checked
+    too unless ``SPEAKER_REFINE_OVERLAP`` is off.
+
+    Sets ``seg["assignment"]`` on changed segments (same shape as a
+    cluster_assignment entry, plus ``outsider``/``outsider_of`` for outsiders),
+    keeps each checked statement's voiceprint in ``seg["_voice"]`` (used to group
+    outsiders) and returns how many were changed.
     """
     min_sec = settings.SPEAKER_REFINE_MIN_SEC if min_sec is None else min_sec
     min_score = settings.SPEAKER_MATCH_MIN_SCORE if min_score is None else min_score
@@ -294,39 +348,72 @@ def refine_segment_speakers(
         outsider_min_sec = settings.SPEAKER_OUTSIDER_MIN_SEC
     if outsider_min_words is None:
         outsider_min_words = settings.SPEAKER_OUTSIDER_MIN_WORDS
-    if not contact_vectors or len(contact_vectors) < 2:
+    if not contact_vectors:
         return 0
+    others = other_vectors if (other_vectors and settings.SPEAKER_OUTSIDER_CHECK_OTHERS) else {}
+    short_on = settings.SPEAKER_SHORT_RELABEL
+    short_min = settings.SPEAKER_SHORT_MIN_SEC
+    shortest = min(min_sec, outsider_min_sec, short_min if short_on else min_sec)
+
+    def assign(seg, contact_id, score, scored, **extra):
+        seg["assignment"] = {
+            "contact_id": contact_id,
+            "score": score,
+            "status": "matched" if contact_id else "unknown",
+            "candidates": [cid for cid, _ in scored[:2]],
+            **extra,
+        }
 
     changed = 0
     for seg in segments:
-        if seg.get("is_overlap") or (seg["end"] - seg["start"]) < min_sec:
+        dur = seg["end"] - seg["start"]
+        if dur < shortest or (seg.get("is_overlap") and not settings.SPEAKER_REFINE_OVERLAP):
             continue
         current = cluster_assignment.get(seg.get("speaker_label"), {}).get("contact_id")
-        if current is None:
-            continue  # unknown clusters (outsiders) are never pulled into a member
         chunk = slice_audio(audio, sr, seg["start"], seg["end"])
         vec = normalize_embedding_vector(backend.embed_waveform(chunk, sr)) if chunk.size else None
         if vec is None or vec.shape[0] != EMBEDDING_DIM:
             continue
-        scored = sorted(
-            ((cid, cosine(vec, cv)) for cid, cv in contact_vectors.items()),
-            key=lambda x: x[1],
-            reverse=True,
-        )
-        (best_id, best), (_, second) = scored[0], scored[1]
+        seg["_voice"] = vec
+        scored = _best(vec, contact_vectors)
+        best_id, best = scored[0]
+        second = scored[1][1] if len(scored) > 1 else -1.0
+        ob_id, ob = _best(vec, others)[0] if others else (None, -1.0)
+        n_words = len(seg.get("words") or seg.get("text", "").split())
+
+        if current is None:
+            # Unknown cluster: only a strong, clear match pulls it into a member.
+            if (
+                dur >= min_sec
+                and best >= max(min_score, settings.SPEAKER_PULL_MIN_SCORE)
+                and best - second >= min_margin
+                and best - ob >= settings.SPEAKER_OUTSIDER_OTHER_MARGIN
+            ):
+                assign(seg, best_id, best, scored)
+                changed += 1
+                log.info("Statement @%.1fs pulled from unknown cluster -> %s (%.2f)",
+                         seg["start"], best_id[:8], best)
+            continue
+
         cur_score = dict(scored).get(current, -1.0)
         if (
-            best_id != current
+            ob_id
+            and dur >= outsider_min_sec
+            and ob >= settings.SPEAKER_OUTSIDER_OTHER_MIN_SCORE
+            and ob - best >= settings.SPEAKER_OUTSIDER_OTHER_MARGIN
+        ):
+            assign(seg, None, best, scored, outsider=True, outsider_of=ob_id)
+            changed += 1
+            log.info("Statement @%.1fs is a non-participant (%s %.2f vs member %.2f) — outsider",
+                     seg["start"], ob_id[:8], ob, best)
+        elif (
+            dur >= min_sec
+            and best_id != current
             and best >= min_score
             and best - second >= min_margin
             and best - cur_score >= min_gain
         ):
-            seg["assignment"] = {
-                "contact_id": best_id,
-                "score": best,
-                "status": "matched",
-                "candidates": [cid for cid, _ in scored[:2]],
-            }
+            assign(seg, best_id, best, scored)
             changed += 1
             log.info("Statement @%.1fs relabelled %s -> %s (%.2f vs %.2f)",
                      seg["start"], current[:8], best_id[:8], best, cur_score)
@@ -334,17 +421,115 @@ def refine_segment_speakers(
             outsider_max_score > 0
             and cur_score < outsider_max_score
             and best < min_score
-            and (seg["end"] - seg["start"]) >= outsider_min_sec
-            and len(seg.get("words") or seg.get("text", "").split()) >= outsider_min_words
+            and dur >= outsider_min_sec
+            and n_words >= outsider_min_words
         ):
-            seg["assignment"] = {
-                "contact_id": None,
-                "score": best,
-                "status": "unknown",
-                "candidates": [cid for cid, _ in scored[:2]],
-                "outsider": True,
-            }
+            assign(seg, None, best, scored, outsider=True)
             changed += 1
             log.info("Statement @%.1fs marked outsider (was %s %.2f, best %.2f)",
                      seg["start"], current[:8], cur_score, best)
+        elif (
+            short_on
+            and dur < min_sec
+            and best_id != current
+            and best >= settings.SPEAKER_SHORT_MIN_SCORE
+            and best - cur_score >= settings.SPEAKER_SHORT_MIN_GAIN
+            and best - ob >= 0.1
+        ):
+            assign(seg, best_id, best, scored)
+            changed += 1
+            log.info("Short statement @%.1fs relabelled %s -> %s (%.2f vs %.2f)",
+                     seg["start"], current[:8], best_id[:8], best, cur_score)
     return changed
+
+
+def group_outsiders(
+    segments: list[dict],
+    cluster_assignment: dict[str, dict],
+    other_vectors: dict[str, np.ndarray] | None = None,
+    *,
+    same_voice: float = 0.45,
+    recent_sec: float = 30.0,
+) -> int:
+    """Number the outsiders by VOICE, so one outsider is one "OutSider N".
+
+    Diarization often gives one outsider two clusters ("OutSider 1" and
+    "OutSider 3"), and per-statement outsiders all shared a plain "OutSider".
+    Every outsider statement (refined outsider, or statement in an unknown
+    cluster) gets ``seg["outsider_no"]`` (1, 2, … in order of first appearance):
+
+      * same recognised non-participant voice -> same number;
+      * else a voiceprint like an existing outsider's -> that number;
+      * else the same diarization cluster as an earlier outsider -> its number;
+      * else (a reply too short to judge) the most recent outsider within
+        ``recent_sec``; otherwise a new number.
+
+    Returns how many outsiders were found.
+    """
+    others = other_vectors if (other_vectors and settings.SPEAKER_OUTSIDER_CHECK_OTHERS) else {}
+    groups: list[dict] = []
+    by_cluster: dict[str, int] = {}
+
+    for seg in sorted(segments, key=lambda s: s["start"]):
+        a = seg.get("assignment")
+        if a is not None:
+            is_out = not a.get("contact_id")
+            from_cluster = False
+        else:
+            is_out = not cluster_assignment.get(seg.get("speaker_label"), {}).get("contact_id")
+            from_cluster = True
+        if not is_out:
+            continue
+        dur = seg["end"] - seg["start"]
+        vec = seg.get("_voice")
+        oscores = dict(_best(vec, others)) if (vec is not None and others) else {}
+        ob_id, ob = max(oscores.items(), key=lambda x: x[1]) if oscores else (None, -1.0)
+        need = settings.SPEAKER_OUTSIDER_OTHER_MIN_SCORE if dur >= 0.8 else 0.45
+        ident = (a or {}).get("outsider_of") or (ob_id if ob >= need else None)
+
+        g = None
+        if ident is not None:
+            # Join the outsider recognised as this voice. Two enrolled voiceprints
+            # that score almost alike (one person enrolled twice) count as one.
+            cands = [
+                (oscores.get(gr["ident"], 1.0 if gr["ident"] == ident else -1.0), i)
+                for i, gr in enumerate(groups)
+                if gr["ident"] is not None
+            ]
+            cands = [(sc, i) for sc, i in cands if sc >= max(need, ob - 0.1)]
+            if cands:
+                g = max(cands)[1]
+            elif dur < 0.8:
+                ident = None  # a short clip may join an outsider, never found one
+        if g is None and vec is not None and dur >= 0.8:
+            sims = [
+                (i, cosine(vec, np.mean(gr["vecs"], axis=0)))
+                for i, gr in enumerate(groups)
+                if gr["vecs"] and (ident is None or gr["ident"] in (None, ident))
+            ]
+            if sims:
+                i, sim = max(sims, key=lambda x: x[1])
+                if sim >= same_voice:
+                    g = i
+        if g is None and ident is None:
+            if from_cluster and seg.get("speaker_label") in by_cluster:
+                g = by_cluster[seg["speaker_label"]]
+            elif (
+                (vec is None or dur < 0.8)
+                and groups
+                and seg["start"] - max(gr["last"] for gr in groups) <= recent_sec
+            ):
+                g = max(range(len(groups)), key=lambda i: groups[i]["last"])
+        if g is None:
+            groups.append({"ident": ident, "vecs": [], "last": seg["end"]})
+            g = len(groups) - 1
+        gr = groups[g]
+        if gr["ident"] is None and ident is not None:
+            gr["ident"] = ident
+        if vec is not None and dur >= 0.8:
+            gr["vecs"].append(vec)
+        gr["last"] = max(gr["last"], seg["end"])
+        if from_cluster:
+            by_cluster.setdefault(seg.get("speaker_label"), g)
+        seg["outsider_no"] = g + 1
+    return len(groups)

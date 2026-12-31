@@ -146,6 +146,13 @@ class Settings(BaseSettings):
     # Tell the AI summary which statements were marked important, so it makes sure
     # to cover them. Only affects the summary (the one step that needs internet).
     IMPORTANT_IN_SUMMARY: bool = True
+    # Back-to-back statements by the same speaker are stored and shown as ONE line
+    # ("Shery: abcd. ef." + "Shery: ghi." -> "Shery: abcd. ef. ghi."). Commands are
+    # detected first, statement by statement, so "expunge my last statement" still
+    # removes only the last statement: an expunged, command, confidential,
+    # side-talk or important statement always stays its own line. False = one
+    # line per statement, as before.
+    MERGE_SAME_SPEAKER_LINES: bool = True
 
     GEMINI_API_KEY: str | None = None
     GEMINI_MODEL: str = "gemini-2.5-flash"

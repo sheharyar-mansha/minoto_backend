@@ -340,9 +340,10 @@ def _run_asr_only(
     # Unknown speaker: conflict commands are hidden but nothing is recorded.
     actions = detect_conflict_commands(content, {})
     reminders = detect_reminder_commands(content, _meeting_start(meeting))
-    persisted = _persist_resolved(db, meeting, resolved)
-    _store_conflicts(db, meeting, actions, _meeting_talk(persisted))
-    _store_reminders(db, meeting, reminders, _meeting_talk(persisted))
+    # One unidentified voice throughout: merging would make one giant line.
+    persisted, items = _persist_resolved(db, meeting, resolved, merge=False)
+    _store_conflicts(db, meeting, actions, _meeting_talk(items))
+    _store_reminders(db, meeting, reminders, _meeting_talk(items))
 
     tx.merged_text = format_merged_text(_plain_text_lines(persisted))
     db.commit()
@@ -535,10 +536,14 @@ def _persist_segments(
     # 2c. "Remind us of this on 23rd Dec" (the time capsule). Marks is_command too.
     reminders = detect_reminder_commands(content, _meeting_start(meeting))
 
-    # 3. Persist rows and return the lightweight list for merged-text/minutes.
-    persisted = _persist_resolved(db, meeting, resolved)
-    _store_conflicts(db, meeting, actions, _meeting_talk(persisted))
-    _store_reminders(db, meeting, reminders, _meeting_talk(persisted))
+    # 3. Persist rows (back-to-back lines of one speaker stored as one line) and
+    #    return the lightweight list for merged-text/minutes. Commands keep
+    #    pointing at their own statement through `items` (one per statement).
+    persisted, items = _persist_resolved(
+        db, meeting, resolved, merge=settings.MERGE_SAME_SPEAKER_LINES
+    )
+    _store_conflicts(db, meeting, actions, _meeting_talk(items))
+    _store_reminders(db, meeting, reminders, _meeting_talk(items))
     return persisted
 
 
@@ -645,10 +650,77 @@ def _store_conflicts(db: Session, meeting: Meeting, actions, persisted: list[dic
         log.exception("Storing member conflicts failed for meeting=%s (non-fatal).", meeting.id)
 
 
-def _persist_resolved(db: Session, meeting: Meeting, resolved: list[dict]) -> list[dict]:
-    """Write resolved+annotated segments and return {start,label_name,text,flags}."""
-    persisted: list[dict] = []
+_SPECIAL_FLAGS = ("is_command", "is_expunged", "is_chatter", "is_confidential", "is_important")
+
+
+def _mergeable(a: dict, b: dict) -> bool:
+    """Two back-to-back statements that can be shown as one line: same speaker and
+    neither is a command, expunged, side talk, confidential or important (those
+    stay their own line so they can be shown, restored or marked on their own)."""
+    if any(a.get(f) or b.get(f) for f in _SPECIAL_FLAGS):
+        return False
+    return a.get("speaker_label") == b.get("speaker_label") and a.get("label_name") == b.get("label_name")
+
+
+def merge_same_speaker_runs(resolved: list[dict]) -> list[list[dict]]:
+    """Group statements into stored lines: runs of back-to-back plain statements by
+    the same speaker become one group; everything else is a group of one."""
+    groups: list[list[dict]] = []
     for seg in resolved:
+        if groups and _mergeable(groups[-1][-1], seg):
+            groups[-1].append(seg)
+        else:
+            groups.append([seg])
+    return groups
+
+
+def _join_group(group: list[dict]) -> dict:
+    """One statement made from a run of statements (text, times, words joined)."""
+    if len(group) == 1:
+        return group[0]
+    first, last = group[0], group[-1]
+    spans = [max(g["end"] - g["start"], 0.0) for g in group]
+    confs = [(g.get("confidence"), d) for g, d in zip(group, spans) if g.get("confidence") is not None]
+    total = sum(d for _, d in confs)
+    return {
+        **first,
+        "text": " ".join(g["text"].strip() for g in group if g["text"].strip()),
+        "end": last["end"],
+        "confidence": (sum(c * d for c, d in confs) / total) if total else first.get("confidence"),
+        "is_overlap": any(g.get("is_overlap") for g in group),
+        "words": [w for g in group for w in (g.get("words") or [])],
+    }
+
+
+def _line_entry(segment_id: str, seg: dict) -> dict:
+    return {
+        "segment_id": segment_id,
+        "start": seg["start"],
+        "label_name": seg["label_name"],
+        "text": seg["text"],
+        **{f: bool(seg.get(f)) for f in _SPECIAL_FLAGS},
+    }
+
+
+def _persist_resolved(
+    db: Session, meeting: Meeting, resolved: list[dict], *, merge: bool = False
+) -> tuple[list[dict], list[dict]]:
+    """Write resolved+annotated segments.
+
+    With ``merge``, back-to-back plain statements by one speaker are stored as ONE
+    line ("abcd. ef." + "ghi." -> "abcd. ef. ghi."); an expunged, command,
+    confidential, side-talk or important statement always stays its own line.
+
+    Returns ``(lines, items)``: ``lines`` has one {segment_id,start,label_name,
+    text,flags} per stored row (merged text / minutes); ``items`` has one per
+    statement in ``resolved`` (same order, own text) with the id of the row it
+    went into, so commands found by position still point at the right line.
+    """
+    groups = merge_same_speaker_runs(resolved) if merge else [[seg] for seg in resolved]
+    lines: list[dict] = []
+    items: list[dict] = []
+    for group in groups:
+        seg = _join_group(group)
         candidates = seg.get("candidates") or []
         row = MeetingTranscriptSegment(
             id=new_id(),
@@ -672,21 +744,10 @@ def _persist_resolved(db: Session, meeting: Meeting, resolved: list[dict]) -> li
             word_timestamps_json=_dump_words(seg.get("words") or []),
         )
         db.add(row)
-        persisted.append(
-            {
-                "segment_id": row.id,
-                "start": seg["start"],
-                "label_name": seg["label_name"],
-                "text": seg["text"],
-                "is_command": bool(seg.get("is_command")),
-                "is_expunged": bool(seg.get("is_expunged")),
-                "is_chatter": bool(seg.get("is_chatter")),
-                "is_confidential": bool(seg.get("is_confidential")),
-                "is_important": bool(seg.get("is_important")),
-            }
-        )
+        lines.append(_line_entry(row.id, seg))
+        items.extend(_line_entry(row.id, part) for part in group)
     db.commit()
-    return persisted
+    return lines, items
 
 
 def _dump_words(words: list[dict]) -> str | None:

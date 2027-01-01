@@ -5,7 +5,9 @@ During a meeting a participant can redact a statement by saying, out loud:
     "expunge my last statement"             -> redacts the speaker's own most
                                                recent prior statement.
     "expunge last statement of <name>"      -> redacts the most recent prior
-                                               statement by the named participant.
+                                               statement by the named participant
+                                               (optionally capped per person, see
+                                               ``others_limit``).
 
     "revert the expunge" / "undo the last expunge" / "unexpunge"
                                             -> brings back the statement removed by
@@ -174,11 +176,20 @@ def _match_named_speaker(raw_name: str, speaker_names: dict) -> object | None:
     return None
 
 
-def apply_expunge_commands(segments: list[dict], allow_revert: bool = True) -> list[dict]:
+def apply_expunge_commands(
+    segments: list[dict],
+    allow_revert: bool = True,
+    others_limit: int | None = None,
+) -> list[dict]:
     """Annotate each segment with ``is_command`` and ``is_expunged`` in place.
 
     With ``allow_revert`` a "revert the expunge" command is a command too: it brings
     back the statement removed by the most recent expunge command not yet reverted.
+
+    ``others_limit`` (anti-spam): each speaker may strike off at most this many of
+    OTHER people's statements in the meeting; later such commands are still marked
+    as commands (hidden) but redact nothing. A speaker's own statements are never
+    limited. ``None`` = no limit.
 
     ``segments`` must be ordered by time. Each dict needs:
         speaker_label : hashable speaker id (``None`` for ASR-only / single speaker)
@@ -198,6 +209,7 @@ def apply_expunge_commands(segments: list[dict], allow_revert: bool = True) -> l
         seg.setdefault("is_expunged", False)
 
     removed: list[dict] = []  # statements expunged so far, newest last
+    others_used: dict = {}  # commander speaker_label -> other people's lines struck
 
     for i, seg in enumerate(segments):
         text = seg.get("text") or ""
@@ -221,6 +233,11 @@ def apply_expunge_commands(segments: list[dict], allow_revert: bool = True) -> l
         if not has_target:
             continue  # named speaker not found — command noted, nothing to redact
 
+        commander = seg.get("speaker_label")
+        on_others = target_label != commander
+        if on_others and others_limit is not None and others_used.get(commander, 0) >= others_limit:
+            continue  # over the limit for other people's lines — hidden, no effect
+
         # Walk backwards for the most recent prior statement by the target
         # speaker that is neither a command nor already expunged.
         for j in range(i - 1, -1, -1):
@@ -230,6 +247,8 @@ def apply_expunge_commands(segments: list[dict], allow_revert: bool = True) -> l
             if prev.get("speaker_label") == target_label:
                 prev["is_expunged"] = True
                 removed.append(prev)
+                if on_others:
+                    others_used[commander] = others_used.get(commander, 0) + 1
                 break
 
     return segments

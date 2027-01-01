@@ -138,6 +138,12 @@ class Settings(BaseSettings):
     # the statement removed by the most recent expunge command (said twice, the one
     # before that too). False = those words stay in the transcript as normal talk.
     DETECT_EXPUNGE_REVERT: bool = True
+    # Anti-spam for "expunge last statement of <name>": each person can strike off
+    # at most EXPUNGE_OTHERS_MAX of OTHER people's statements per meeting; further
+    # such commands are still hidden but remove nothing. Expunging your own
+    # statements ("expunge my last statement") is never limited. False = no limit.
+    LIMIT_EXPUNGE_OTHERS: bool = True
+    EXPUNGE_OTHERS_MAX: int = Field(default=2, ge=0)
     # Spoken "mark that as important" / "mark my last statement as important" / "mark
     # the last statement of Sara as important" / "mark the next statement as
     # important". The statement is tagged is_important (shown in the transcript and in

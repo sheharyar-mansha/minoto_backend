@@ -47,6 +47,28 @@ class MemberOut(MemberListItem):
     has_set_own_password: bool = False
 
 
+class VoiceSampleOut(BaseModel):
+    """One stored voice intro of a member (oldest first in lists)."""
+
+    id: str
+    recorded_at: datetime
+    duration_seconds: int | None = None
+    spoken_name: str | None = None
+    is_active: bool = False
+
+
+class VoiceSamplesOut(BaseModel):
+    """A member's stored voice intros. `max_samples` comes from the server setting
+    VOICE_SAMPLES_MAX. `needs_replacement` is true right after a new recording was
+    added to a full list (ask_replace): delete one of the older samples to finish."""
+
+    member_id: str
+    max_samples: int
+    active_sample_id: str | None = None
+    needs_replacement: bool = False
+    samples: list[VoiceSampleOut]
+
+
 class MemberCreatedOut(MemberOut):
     """Returned once when a member is created — includes the one-time temp password."""
 

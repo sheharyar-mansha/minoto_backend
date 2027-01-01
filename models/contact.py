@@ -30,6 +30,8 @@ class Contact(Base):
     voice_duration_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
     voice_embedding_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     voice_recorded_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Which stored sample the fields above mirror (see ContactVoiceSample).
+    active_voice_sample_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
     # Name extracted from the intro audio (not the roster name above).
     spoken_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -59,6 +61,12 @@ class Contact(Base):
 
     meetings = relationship(
         "Meeting", secondary="meeting_contacts", back_populates="contacts"
+    )
+    voice_samples = relationship(
+        "ContactVoiceSample",
+        back_populates="contact",
+        cascade="all, delete-orphan",
+        order_by="(ContactVoiceSample.recorded_at, ContactVoiceSample.created_at)",
     )
 
     @property

@@ -24,9 +24,12 @@ from schemas.member import (
     MemberUpdate,
     ResetPasswordRequest,
     RevealPasswordRequest,
+    VoiceSampleOut,
+    VoiceSamplesOut,
 )
+from services import voice_samples
 from services.security import verify_password
-from services.storage import remove_file_if_exists, save_streaming_upload
+from services.storage import save_streaming_upload
 from utils.ids import new_id
 from utils.passwords import generate_temp_password
 
@@ -203,7 +206,7 @@ def delete_member(
     db: Annotated[Session, Depends(get_db)],
 ) -> None:
     contact = _get_contact_or_404(db, member_id)
-    remove_file_if_exists(contact.voice_file_path)
+    voice_samples.delete_all_files(contact)
     db.delete(contact)
     db.commit()
 
@@ -215,16 +218,20 @@ async def upload_member_voice(
     db: Annotated[Session, Depends(get_db)],
     file: UploadFile = File(...),
     duration_seconds: Annotated[int | None, Query(ge=0)] = None,
+    replace_sample_id: Annotated[str | None, Query(max_length=36)] = None,
+    ask_replace: bool = False,
 ) -> MemberOut:
-    """Save/replace a member's guided voice intro and run enrollment.
+    """Record a new voice intro and run enrollment.
 
-    Phase 2: the audio + duration are stored and `has_voice_sample` is set, but
-    the embedding / spoken name come back empty from the stub enroller.
+    The member keeps up to VOICE_SAMPLES_MAX samples; the new one becomes the
+    active one (used to recognise them). While the list is not full it is simply
+    added. When it is full: `replace_sample_id` replaces that sample;
+    `ask_replace=true` keeps it one over so the owner can pick which to delete
+    (see GET .../voice-samples `needs_replacement`); otherwise the oldest goes.
     """
     contact = _get_contact_or_404(db, member_id)
-
-    # Replace any previous sample so we never leak orphaned files.
-    remove_file_if_exists(contact.voice_file_path)
+    if replace_sample_id and not any(s.id == replace_sample_id for s in contact.voice_samples):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Voice sample not found")
 
     ext = Path(file.filename or "sample").suffix or ".m4a"
     rel = f"contact_voice/{contact.id}/{new_id()}{ext}"
@@ -238,18 +245,110 @@ async def upload_member_voice(
         )
 
     enrollment = enroll_contact_voice(dest)
-
-    contact.voice_file_path = rel
-    contact.voice_duration_seconds = duration_seconds
-    contact.voice_recorded_at = datetime.now()
-    contact.has_voice_sample = True
-    contact.voice_embedding_json = enrollment.get("embedding_json")
-    contact.spoken_name = enrollment.get("spoken_name")
-    contact.spoken_name_source = enrollment.get("spoken_name_source")
+    voice_samples.add_sample(
+        db,
+        contact,
+        file_path=rel,
+        duration_seconds=duration_seconds,
+        enrollment=enrollment,
+        replace_sample_id=replace_sample_id,
+        ask_replace=ask_replace,
+    )
     db.add(contact)
     db.commit()
     db.refresh(contact)
     return MemberOut.model_validate(contact)
+
+
+def _samples_out(contact: Contact) -> VoiceSamplesOut:
+    active = voice_samples.active_id(contact)
+    return VoiceSamplesOut(
+        member_id=contact.id,
+        max_samples=voice_samples.max_samples(),
+        active_sample_id=active,
+        needs_replacement=voice_samples.needs_replacement(contact),
+        samples=[
+            VoiceSampleOut(
+                id=s.id,
+                recorded_at=s.recorded_at,
+                duration_seconds=s.duration_seconds,
+                spoken_name=s.spoken_name,
+                is_active=s.id == active,
+            )
+            for s in voice_samples.ordered(contact)
+        ],
+    )
+
+
+def _get_sample_or_404(contact: Contact, sample_id: str):
+    sample = next((s for s in contact.voice_samples if s.id == sample_id), None)
+    if sample is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Voice sample not found")
+    return sample
+
+
+@router.get("/{member_id}/voice-samples", response_model=VoiceSamplesOut)
+def list_member_voice_samples(
+    member_id: str,
+    user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> VoiceSamplesOut:
+    """The member's stored voice intros, oldest first, and which one is active."""
+    contact = _get_contact_or_404(db, member_id)
+    if not contact.voice_samples and contact.has_voice_sample:
+        voice_samples.ensure_legacy_sample(db, contact)
+        db.commit()
+        db.refresh(contact)
+    return _samples_out(contact)
+
+
+@router.get("/{member_id}/voice-samples/{sample_id}/audio")
+def download_member_voice_sample(
+    member_id: str,
+    sample_id: str,
+    user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> FileResponse:
+    """Stream one stored voice intro (auth required)."""
+    contact = _get_contact_or_404(db, member_id)
+    sample = _get_sample_or_404(contact, sample_id)
+    path = UPLOAD_DIR / sample.file_path
+    if not path.is_file():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Voice file is missing")
+    return FileResponse(path, filename=path.name)
+
+
+@router.post("/{member_id}/voice-samples/{sample_id}/activate", response_model=VoiceSamplesOut)
+def activate_member_voice_sample(
+    member_id: str,
+    sample_id: str,
+    user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> VoiceSamplesOut:
+    """Use this sample to recognise the member from now on (the name is kept)."""
+    contact = _get_contact_or_404(db, member_id)
+    voice_samples.activate(contact, _get_sample_or_404(contact, sample_id))
+    db.add(contact)
+    db.commit()
+    db.refresh(contact)
+    return _samples_out(contact)
+
+
+@router.delete("/{member_id}/voice-samples/{sample_id}", response_model=VoiceSamplesOut)
+def delete_member_voice_sample(
+    member_id: str,
+    sample_id: str,
+    user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> VoiceSamplesOut:
+    """Remove one sample (e.g. the one a new recording replaces). If it was the
+    active one, the newest remaining sample takes over."""
+    contact = _get_contact_or_404(db, member_id)
+    voice_samples.delete_sample(db, contact, _get_sample_or_404(contact, sample_id))
+    db.add(contact)
+    db.commit()
+    db.refresh(contact)
+    return _samples_out(contact)
 
 
 @router.get("/{member_id}/voice")

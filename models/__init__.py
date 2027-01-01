@@ -2,6 +2,7 @@
 
 from models.contact import Contact
 from models.contact_conflict import ContactConflict
+from models.contact_voice_sample import ContactVoiceSample
 from models.meeting import Meeting
 from models.meeting_contact import meeting_contacts
 from models.meeting_recording import MeetingRecording
@@ -14,6 +15,7 @@ __all__ = [
     "User",
     "Contact",
     "ContactConflict",
+    "ContactVoiceSample",
     "Meeting",
     "meeting_contacts",
     "MeetingRecording",

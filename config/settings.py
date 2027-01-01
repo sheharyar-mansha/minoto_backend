@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -153,6 +154,11 @@ class Settings(BaseSettings):
     # side-talk or important statement always stays its own line. False = one
     # line per statement, as before.
     MERGE_SAME_SPEAKER_LINES: bool = True
+
+    # How many voice samples each member can keep (oldest first). Recording a new
+    # one adds it until this many are stored; after that the owner picks which
+    # old one it replaces. The active one is used to recognise the member.
+    VOICE_SAMPLES_MAX: int = Field(default=3, ge=1)
 
     GEMINI_API_KEY: str | None = None
     GEMINI_MODEL: str = "gemini-2.5-flash"

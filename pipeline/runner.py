@@ -282,7 +282,9 @@ def _run_pipeline(
     db.commit()
 
     # --- Minutes ------------------------------------------------------------
-    if minutes:
+    # The summary is written on demand (POST /meetings/{id}/summary) unless
+    # AUTO_GENERATE_SUMMARY is on.
+    if minutes and settings.AUTO_GENERATE_SUMMARY:
         _generate_minutes(db, meeting, tx, persisted)
 
     tx.status = "completed"
@@ -333,6 +335,7 @@ def _run_asr_only(
         for seg in grouped
         if seg["text"].strip()
     ]
+    resolved = _drop_repeats(meeting, resolved)
     resolved = _mark_confidential_and_chatter(meeting, resolved)
     content = _meeting_talk(resolved)
     _mark_important(meeting, content)
@@ -352,7 +355,9 @@ def _run_asr_only(
     tx.merged_text = format_merged_text(_plain_text_lines(persisted))
     db.commit()
 
-    if minutes:
+    # The summary is written on demand (POST /meetings/{id}/summary) unless
+    # AUTO_GENERATE_SUMMARY is on.
+    if minutes and settings.AUTO_GENERATE_SUMMARY:
         _generate_minutes(db, meeting, tx, persisted)
 
     tx.status = "completed"
@@ -521,6 +526,7 @@ def _persist_segments(
     #     is_chatter.
     #     Commands below only look at meeting talk; positions in `content` line up
     #     with the meeting-talk rows of `persisted`.
+    resolved = _drop_repeats(meeting, resolved)
     resolved = _mark_confidential_and_chatter(meeting, resolved)
     content = _meeting_talk(resolved)
 
@@ -553,6 +559,22 @@ def _persist_segments(
     _store_conflicts(db, meeting, actions, _meeting_talk(items))
     _store_reminders(db, meeting, reminders, _meeting_talk(items))
     return persisted
+
+
+def _drop_repeats(meeting: Meeting, resolved: list[dict]) -> list[dict]:
+    """Leave out word-for-word repeats by the same speaker (``settings.DROP_REPEATED_LINES``)."""
+    if not settings.DROP_REPEATED_LINES:
+        return resolved
+    try:
+        from pipeline.repeats import drop_repeated_statements
+
+        kept, n = drop_repeated_statements(resolved)
+        if n:
+            log.info("Dropped %d repeated statement(s) for meeting=%s.", n, meeting.id)
+        return kept
+    except Exception:
+        log.exception("Repeated-statement check failed for meeting=%s (non-fatal).", meeting.id)
+        return resolved
 
 
 def _mark_chatter(meeting: Meeting, resolved: list[dict]) -> list[dict]:

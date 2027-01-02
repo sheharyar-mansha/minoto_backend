@@ -13,6 +13,7 @@ from services.expunge_restore import restore_expunged
 from services.important_mark import set_important
 from services.meeting_present import load_meeting_with_contacts
 from services.speaker_correction import apply_speaker_correction
+from services.summary import SummaryError, generate_summary_now
 from services.transcript_jobs import run_generate_meeting_transcript_task
 from services.transcript_present import serialize_transcript
 
@@ -147,6 +148,22 @@ def mark_segment_important(
         set_important(db, meeting_id, segment_id, body.important)
     except LookupError as e:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(e)) from e
+    return serialize_transcript(db, meeting_id)
+
+
+@router.post("/{meeting_id}/summary", response_model=MeetingTranscriptOut)
+def generate_meeting_summary(
+    meeting_id: str,
+    user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> MeetingTranscriptOut:
+    """Owner asks for the AI summary ("Generate summary" / "Regenerate summary").
+    Written from the transcript as it is now (restored statements included) and
+    saved; returns the updated transcript. Needs internet; takes a few seconds."""
+    try:
+        generate_summary_now(db, meeting_id)
+    except SummaryError as e:
+        raise HTTPException(e.status_code, detail=e.detail) from e
     return serialize_transcript(db, meeting_id)
 
 

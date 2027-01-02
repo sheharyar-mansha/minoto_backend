@@ -166,6 +166,17 @@ class Settings(BaseSettings):
     # old one it replaces. The active one is used to recognise the member.
     VOICE_SAMPLES_MAX: int = Field(default=3, ge=1)
 
+    # The AI summary is written only when the owner presses "Generate summary" in
+    # the app (POST /meetings/{id}/summary), so restored expunges and fixed
+    # speakers can reach it. True = also write it automatically when a meeting is
+    # processed (the old behaviour).
+    AUTO_GENERATE_SUMMARY: bool = False
+    # One person saying exactly the same statement twice in a row (or the
+    # recording repeating it): the second one is left out of the transcript.
+    # Compared ignoring case, extra spaces and punctuation; commands are never
+    # dropped; another person's identical words stay. False = keep both.
+    DROP_REPEATED_LINES: bool = True
+
     GEMINI_API_KEY: str | None = None
     GEMINI_MODEL: str = "gemini-2.5-flash"
 
